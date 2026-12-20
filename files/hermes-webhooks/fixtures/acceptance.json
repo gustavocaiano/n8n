@@ -6,6 +6,13 @@
       "ticket_reference": "TKT-261118-AB12CD"
     }
   },
+  "abilioReply": {
+    "event": {
+      "event_type": "abilio.ticket.requester_replied",
+      "event_id": "abilio.ticket.requester_replied:TKT-261118-AB12CD:4821",
+      "ticket_reference": "TKT-261118-AB12CD"
+    }
+  },
   "plane": {
     "workspace": "test-workspace",
     "event": {

@@ -1,13 +1,16 @@
 import { readFileSync, writeFileSync } from 'node:fs';
 
 const code = (file) => readFileSync(new URL(file, import.meta.url), 'utf8');
+// The paths stay as they are: Abílio and Plane keep sending to the same URLs whatever
+// TRIAGE_DESTINATION says.
 const ingress = [
-  { source: 'abilio', name: 'Abílio ticket created → Hermes', path: 'hermes/abilio-ticket-created' },
-  { source: 'plane', name: 'Plane close requests → Hermes', path: 'hermes/plane-comment-created' },
+  { source: 'abilio', name: 'Abílio ticket events → Hermes or Triagelio', path: 'hermes/abilio-ticket-created' },
+  { source: 'plane', name: 'Plane close requests → Hermes or Triagelio', path: 'hermes/plane-comment-created' },
 ];
 const verify = 'Verify and filter';
-const sign = 'Sign Hermes delivery';
-const send = 'Deliver to Hermes';
+const sign = 'Sign delivery';
+const send = 'Deliver event';
+const result = 'Read delivery result';
 const respond = 'Respond to sender';
 
 function build({ source, name, path }) {
@@ -26,7 +29,7 @@ function build({ source, name, path }) {
     node(name, 'code', 2, { jsCode }, [x, 0]);
   }
   function forSource(file) {
-    // Keep the Abílio export byte-for-byte while adding Plane-specific Code node logic.
+    // Leave the Plane-only Code node logic out of the Abílio export.
     const body = code(file).replace(/^ *\/\/ @plane-only\n([\s\S]*?)^ *\/\/ @end-plane-only\n/gm,
       (_, planeCode) => source === 'plane' ? planeCode : '');
     return `const source = ${JSON.stringify(source)};\n` + body;
@@ -56,7 +59,9 @@ function build({ source, name, path }) {
     node(name, 'httpRequest', 4.2, {
       ...parameters,
       sendHeaders: true,
-      headerParameters: { parameters: headers },
+      ...(Array.isArray(headers)
+        ? { headerParameters: { parameters: headers } }
+        : { specifyHeaders: 'json', jsonHeaders: headers }),
       options: {
         timeout,
         redirect: { redirect: { followRedirects: false } },
@@ -112,6 +117,8 @@ function build({ source, name, path }) {
   route(sign, 'Delivery ready?', send, signX + 220);
   // n8n 2.34 reads raw-request responses as streams. Autodetect consumes
   // the stream before returning the status, including when the ACK is empty.
+  // The signing node picks the header names of the destination, Hermes or OpenBot.
+  // The 3.5 s timeout keeps the answer inside the 5 s of the Abílio outbox.
   http(send, {
     method: 'POST',
     url: '={{ $json.url }}',
@@ -119,22 +126,18 @@ function build({ source, name, path }) {
     contentType: 'raw',
     rawContentType: 'application/json',
     body: '={{ $json.body }}',
-  }, [
-    { name: 'X-Webhook-Timestamp', value: '={{ $json.timestamp }}' },
-    { name: 'X-Webhook-Signature-V2', value: '={{ $json.signature }}' },
-    { name: 'X-Request-ID', value: '={{ $json.requestId }}' },
-  ], 'autodetect', signX + 440, 3500);
-  edge(send, respond);
-  const responseStatus = '$json.result ?? ({ 200: "duplicate", 202: "accepted" })[$json.statusCode] ?? "hermes_unavailable"';
-  const ignoredReason = source === 'plane' ? ', ...($json.reason ? { reason: $json.reason } : {})' : '';
+  }, '={{ JSON.stringify($json.headers) }}', 'autodetect', signX + 440, 3500);
+  js(result, code('delivery-result.js'), signX + 660);
+  edge(send, result);
+  edge(result, respond);
   node(respond, 'respondToWebhook', 1.5, {
     respondWith: 'json',
-    responseBody: `={{ JSON.stringify({ status: ${responseStatus}${ignoredReason} }) }}`,
+    responseBody: '={{ JSON.stringify({ status: $json.result, ...($json.reason ? { reason: $json.reason } : {}) }) }}',
     options: {
-      responseCode: '={{ $json.status ?? ([200, 202].includes($json.statusCode) ? $json.statusCode : 502) }}',
+      responseCode: '={{ $json.status }}',
       responseHeaders: { entries: [{ name: 'Cache-Control', value: 'no-store' }] },
     },
-  }, [signX + 660, 220]);
+  }, [signX + 880, 220]);
 
   return {
     name,

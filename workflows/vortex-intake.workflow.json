@@ -11,9 +11,9 @@
         -260
       ],
       "parameters": {
-        "content": "## Vortex feedback v2 → Plane\n\nSynchronous v2 + private logs. Production status: files/vortex-intake/deployment-status.md.\n\nSee files/vortex-intake/README.md for deployment, credentials, recovery and tests.\n\nSame public URL/token. JSON legacy + JSON v2; multipart payload + attachment and/or logs (bug only).\nV2: only HTTP 200 completed after issue + every file (attachment, logs) is confirmed. Legacy JSON retains early202 (no delivery guarantee).\n\nPrivate adapter uses a SQLite ledger and a single-instance lock; client retains bytes on failure.\nWebhook uses Vortex Shared Secret; adapter header X-Vortex-Intake-Token comes from $env.VORTEX_INTAKE_TOKEN.\nNever enable blind HTTP retries.\n\nTelegram: after a CONFIRMED intake, Build Telegram message → Telegram run AFTER the response to Vortex, errors ignored (they never affect the intake). The chat id (Config) and the bot credential live only in n8n, never in git; the placeholder keeps it silent.\nEmail remains disabled and disconnected.",
+        "content": "## Vortex feedback v2 → Plane\n\nSynchronous v2 + private logs. Production status: files/vortex-intake/deployment-status.md.\n\nSee files/vortex-intake/README.md for deployment, credentials, recovery and tests.\n\nSame public URL/token. JSON legacy + JSON v2; multipart payload + attachment and/or logs (bug only).\nV2: only HTTP 200 completed after issue + every file (attachment, logs) is confirmed. Legacy JSON retains early202 (no delivery guarantee).\n\nPrivate adapter uses a SQLite ledger and a single-instance lock; client retains bytes on failure.\nWebhook uses Vortex Shared Secret; adapter header X-Vortex-Intake-Token comes from $env.VORTEX_INTAKE_TOKEN.\nNever enable blind HTTP retries.\n\nTelegram: after a CONFIRMED intake, Build Telegram message → Telegram run AFTER the response to Vortex, errors ignored (they never affect the intake). The chat id (Config) and the bot credential live only in n8n, never in git; the placeholder keeps it silent.\nEmail remains disabled and disconnected.\n\nTriagelio: with TRIAGE_DESTINATION=triagelio, after a CONFIRMED intake and after the response, Build Triagelio event → Read Vortex work item → Sign Triagelio event → Deliver to Triagelio (OpenBot routine; type, VRTX reference and IDs only) → Record Triagelio delivery. Retries there are safe: OpenBot deduplicates by delivery ID. Failures are logged to the n8n journal and never affect the intake.",
         "width": 720,
-        "height": 420
+        "height": 520
       }
     },
     {
@@ -57,6 +57,24 @@
               "id": "intake-url",
               "name": "intakeUrl",
               "value": "http://vortex-intake:8086/intake",
+              "type": "string"
+            },
+            {
+              "id": "plane-url",
+              "name": "planeUrl",
+              "value": "https://plane.nforensic.site",
+              "type": "string"
+            },
+            {
+              "id": "plane-workspace",
+              "name": "planeWorkspace",
+              "value": "novaforensic",
+              "type": "string"
+            },
+            {
+              "id": "plane-project",
+              "name": "planeProject",
+              "value": "5f28cbf4-ad80-4914-90f3-ad09b2e21080",
               "type": "string"
             },
             {
@@ -612,6 +630,153 @@
       "onError": "continueRegularOutput"
     },
     {
+      "id": "vortex-intake-build-triagelio-event",
+      "name": "Build Triagelio event",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2160,
+        440
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "// n8n Code node: after a CONFIRMED intake, prepare the event for the Triagelio routine on OpenBot.\n// It runs after the response to Vortex (v2) or after the legacy completion, like the Telegram\n// notice, so it can only add an event: any problem returns no items and never affects Vortex or\n// the Plane ticket. Off unless TRIAGE_DESTINATION=triagelio. The next node reads the work item to\n// learn its reference (VRTX-…): the adapter answers with the UUID only.\n// Failures are logged as one JSON line in the n8n journal (needs CODE_ENABLE_STDOUT=true).\nconst uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;\nconst fail = (reason) => {\n  console.log(JSON.stringify({ event: 'triagelio_delivery_failed', reason }));\n  return [];\n};\ntry {\n  const destination = String($env.TRIAGE_DESTINATION ?? '').trim().toLowerCase() || 'hermes';\n  if (destination === 'hermes') return [];\n  const request = $('Normalize request').first()?.json ?? {};\n  if (request.valid !== true) return [];\n  const outcome = $('Validate confirmation').first()?.json ?? {};\n  const response = outcome.response ?? {};\n  if (outcome.httpStatus !== 200 || response.status !== 'completed' || !uuid.test(response.work_item_id ?? '')) return [];\n  if (destination !== 'triagelio') return fail('destination_invalid');\n\n  const config = $('Config').first()?.json ?? {};\n  const { planeUrl, planeWorkspace, planeProject } = config;\n  if (!/^https:\\/\\/[a-z0-9.-]+(?::[0-9]{1,5})?$/i.test(planeUrl ?? '') || !/^[a-z0-9_-]+$/i.test(planeWorkspace ?? '') ||\n      !uuid.test(planeProject ?? '') || !$env.VORTEX_INTAKE_PLANE_API_KEY ||\n      !/^https:\\/\\/[a-z0-9.-]+(?::[0-9]{1,5})?\\/[A-Za-z0-9._~\\/-]+$/i.test($env.TRIAGELIO_WEBHOOK_URL ?? '') ||\n      !/^whsec_[A-Za-z0-9+\\/=_-]{32,}$/.test($env.TRIAGELIO_WEBHOOK_SECRET ?? '')) {\n    return fail('triagelio_unconfigured');\n  }\n  const workItemId = response.work_item_id.toLowerCase();\n  return [{ json: {\n    issueUrl: `${planeUrl}/api/v1/workspaces/${planeWorkspace}/projects/${planeProject}/work-items/${workItemId}/`,\n    workItemId,\n    // Only v2 requests carry a request ID. Plane and the logs keep it in lower case.\n    ...(typeof response.request_id === 'string' && uuid.test(response.request_id)\n      ? { requestId: response.request_id.toLowerCase() } : {}),\n  } }];\n} catch {\n  return fail('triagelio_event_failed');\n}\n"
+      },
+      "retryOnFail": false,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "vortex-intake-read-vortex-work-item",
+      "name": "Read Vortex work item",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2380,
+        440
+      ],
+      "parameters": {
+        "method": "GET",
+        "url": "={{ $json.issueUrl }}",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "fields",
+              "value": "id,sequence_id,project"
+            },
+            {
+              "name": "expand",
+              "value": "project"
+            }
+          ]
+        },
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Accept",
+              "value": "application/json"
+            },
+            {
+              "name": "X-Api-Key",
+              "value": "={{ $env.VORTEX_INTAKE_PLANE_API_KEY }}"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 5000,
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": false,
+              "responseFormat": "json"
+            }
+          }
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 2000,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "vortex-intake-sign-triagelio-event",
+      "name": "Sign Triagelio event",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2600,
+        440
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "// n8n Code node: turn the work item read from Plane into the OpenBot event for the Triagelio.\n// The event carries only the type, the reference (VRTX-…) and IDs: the OpenBot relay sees it,\n// and the Triagelio reads the request itself through the Executor. Any problem logs one line\n// and returns no items; the response to Vortex already went out.\nconst eventType = 'vortex.request.created';\nconst fail = (reason, extra = {}) => {\n  console.log(JSON.stringify({ event: 'triagelio_delivery_failed', reason, ...extra }));\n  return [];\n};\ntry {\n  const { createHmac } = require('crypto');\n  const candidate = $('Build Triagelio event').first().json;\n  const { statusCode, body: issue, error } = $input.first()?.json ?? {};\n  // The work item UUID tells the operator which intake got no event; it is not personal data.\n  const workItem = { plane_work_item_id: candidate.workItemId };\n  if (error || statusCode !== 200 || !issue) {\n    const status = Number.isInteger(error?.statusCode) ? error.statusCode : statusCode;\n    return fail('plane_unavailable', { ...workItem, http_status: Number.isInteger(status) ? status : null });\n  }\n  const project = issue.project;\n  const identifier = project?.identifier;\n  if (issue.id !== candidate.workItemId || !Number.isSafeInteger(issue.sequence_id) || issue.sequence_id < 1 ||\n      project?.id !== $('Config').first().json.planeProject || typeof identifier !== 'string' ||\n      !/^[A-Z0-9]{1,12}$/.test(identifier)) {\n    return fail('plane_unexpected', workItem);\n  }\n\n  const reference = `${identifier}-${issue.sequence_id}`;\n  const event = {\n    event_type: eventType,\n    event_id: `${eventType}:${reference}`,\n    ticket_reference: reference,\n    plane_work_item_id: issue.id,\n    ...(candidate.requestId ? { request_id: candidate.requestId } : {}),\n  };\n  // OpenBot format. The event ID is the delivery ID, so a replayed intake gets 200 for 7 days.\n  const body = JSON.stringify({ type: eventType, data: event });\n  const timestamp = String(Math.floor(Date.now() / 1000));\n  const signature = createHmac('sha256', $env.TRIAGELIO_WEBHOOK_SECRET)\n    .update(`${timestamp}.${event.event_id}.${body}`, 'utf8').digest('hex');\n  return [{ json: {\n    url: $env.TRIAGELIO_WEBHOOK_URL,\n    body,\n    eventId: event.event_id,\n    headers: {\n      'X-OpenBot-Timestamp': timestamp,\n      'X-OpenBot-Delivery-Id': event.event_id,\n      'X-OpenBot-Signature': `sha256=${signature}`,\n    },\n  } }];\n} catch {\n  return fail('triagelio_event_failed');\n}\n"
+      },
+      "retryOnFail": false,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "vortex-intake-deliver-to-triagelio",
+      "name": "Deliver to Triagelio",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2820,
+        440
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $json.url }}",
+        "sendBody": true,
+        "contentType": "raw",
+        "rawContentType": "application/json",
+        "body": "={{ $json.body }}",
+        "sendHeaders": true,
+        "specifyHeaders": "json",
+        "jsonHeaders": "={{ JSON.stringify($json.headers) }}",
+        "options": {
+          "timeout": 5000,
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": false,
+              "responseFormat": "autodetect"
+            }
+          }
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "vortex-intake-record-triagelio-delivery",
+      "name": "Record Triagelio delivery",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3040,
+        440
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "// n8n Code node: after the delivery and its retries, log a failure as one JSON line in the n8n\n// journal (needs CODE_ENABLE_STDOUT=true). Only the event ID and the HTTP status or error code are\n// logged: never the URL, the headers, the body or OpenBot's answer.\ntry {\n  const result = $input.first()?.json ?? {};\n  // OpenBot answers 202 when the host saves the event and 200 for a delivery ID it already has.\n  if (result.statusCode === 200 || result.statusCode === 202) return [];\n  const failure = result.error ?? {};\n  const status = [failure.statusCode, result.statusCode].find(Number.isInteger) ?? null;\n  const code = typeof failure.code === 'string' && /^[A-Z0-9_]{1,40}$/.test(failure.code) ? failure.code : undefined;\n  console.log(JSON.stringify({\n    event: 'triagelio_delivery_failed',\n    // 429, 503 and no answer: the host was busy or offline and the relay kept nothing.\n    reason: status === null || status === 429 || status === 503 ? 'triagelio_unavailable' : 'triagelio_rejected',\n    event_id: $('Sign Triagelio event').first()?.json?.eventId ?? null,\n    http_status: status,\n    ...(code ? { error_code: code } : {}),\n  }));\n} catch {\n  // Logging must never turn a confirmed intake into a failed execution.\n}\nreturn [];\n"
+      },
+      "retryOnFail": false,
+      "onError": "continueRegularOutput"
+    },
+    {
       "id": "b8f0c2d3-0008-4a08-9a08-vortexmail01",
       "name": "Email (desativado)",
       "type": "n8n-nodes-base.emailSend",
@@ -841,6 +1006,11 @@
             "node": "Build Telegram message",
             "type": "main",
             "index": 0
+          },
+          {
+            "node": "Build Triagelio event",
+            "type": "main",
+            "index": 0
           }
         ]
       ]
@@ -852,6 +1022,11 @@
             "node": "Build Telegram message",
             "type": "main",
             "index": 0
+          },
+          {
+            "node": "Build Triagelio event",
+            "type": "main",
+            "index": 0
           }
         ]
       ]
@@ -861,6 +1036,50 @@
         [
           {
             "node": "Telegram",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Triagelio event": {
+      "main": [
+        [
+          {
+            "node": "Read Vortex work item",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read Vortex work item": {
+      "main": [
+        [
+          {
+            "node": "Sign Triagelio event",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Sign Triagelio event": {
+      "main": [
+        [
+          {
+            "node": "Deliver to Triagelio",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Deliver to Triagelio": {
+      "main": [
+        [
+          {
+            "node": "Record Triagelio delivery",
             "type": "main",
             "index": 0
           }
