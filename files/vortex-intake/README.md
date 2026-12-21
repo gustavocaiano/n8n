@@ -9,6 +9,7 @@ workspace `novaforensic`, projeto `VORTEX`.
 
 - `../../workflows/vortex-intake.workflow.json`: workflow importável.
 - `build-workflow.mjs`, `normalize.js`, `response.js`, `notify.js`: configuração e fontes dos Code nodes.
+- `triagelio-{event,sign,result}.js`: fontes do [aviso ao Triagelio](#aviso-ao-triagelio).
 - `adapter/{server,contract,ledger,plane,intake,logstore}.mjs`: adaptador HTTP síncrono,
   validação, SQLite, entrega/recuperação no Plane e armazenamento privado dos logs.
 - `adapter/{links,download}.mjs`: links de utilização única para os logs (opcional).
@@ -183,7 +184,8 @@ foi enviada. Erros posteriores são registados sem payload/segredos nos logs.
 
 O workflow recebe/autentica, normaliza, encaminha JSON ou binário para
 `http://vortex-intake:8086/intake`, valida a confirmação, responde e, **depois** de
-responder, avisa no Telegram ([Notificação Telegram](#notificação-telegram)). O email
+responder, avisa no Telegram ([Notificação Telegram](#notificação-telegram)) e, se ligado, o
+Triagelio ([Aviso ao Triagelio](#aviso-ao-triagelio)). O email
 continua a ser o template anterior, desativado **e desligado do grafo**; ligá-lo exige o
 mesmo cuidado (depois da conclusão, com falha independente); não basta clicar Enable.
 
@@ -268,6 +270,70 @@ O nó `Telegram` deve devolver `ok: true` e o texto entregue deve coincidir com 
 `Build Telegram message`. Pelo MCP: `execute_workflow` em modo `manual` com `webhookData`; como
 as execuções manuais não são gravadas, ligar temporariamente `saveManualExecutions` no **draft**
 para ler a saída do nó e repor depois. Usar `_ * [ ] < > &` na descrição para provar o escape.
+
+## Aviso ao Triagelio
+
+Desligado por omissão. Com `TRIAGE_DESTINATION=triagelio`, cada intake **confirmado** gera um
+evento `vortex.request.created` para a rotina do Triagelio no OpenBot. As variáveis e o formato
+do OpenBot estão no [README dos eventos de tickets](../hermes-webhooks/README.md#destino-hermes-ou-triagelio).
+Com o destino vazio ou `hermes`, o workflow faz o mesmo que antes.
+
+- **Ordem:** `Respond to Vortex` → `Build Triagelio event` → `Read Vortex work item` →
+  `Sign Triagelio event` → `Deliver to Triagelio` → `Record Triagelio delivery`; no ramo legacy,
+  `V2 response?` (saída falsa) → `Build Triagelio event`. Como o Telegram, corre depois da
+  resposta ao Vortex. Está por baixo do Telegram no canvas, por isso o n8n corre-o a seguir.
+- **Referência:** o adaptador responde só com o UUID do work item. `Read Vortex work item` lê-o
+  pela API v1 do Plane, com `fields=id,sequence_id,project&expand=project` e a chave
+  `VORTEX_INTAKE_PLANE_API_KEY` que o n8n já tem. A referência junta o identificador atual do
+  projeto e o número, por exemplo `VRTX-123`. O `logs_ref` não serve: só existe com logs e usa o
+  identificador configurado no adaptador (`VORTEX`).
+- **Config:** `planeUrl`, `planeWorkspace` e `planeProject` têm de ser iguais a
+  `VORTEX_INTAKE_PLANE_URL`, `VORTEX_INTAKE_PLANE_WORKSPACE` e `VORTEX_INTAKE_PLANE_PROJECT` do
+  adaptador. Antes de publicar, confirme-os em `/etc/vortex-intake/adapter.env`, sem imprimir a
+  chave. O evento só sai se o work item lido tiver o UUID confirmado e for desse projeto.
+- **Evento:** o `data` tem `event_type`, `event_id` igual a `vortex.request.created:<referência>`,
+  `ticket_reference`, `plane_work_item_id` e, nos pedidos v2, `request_id` em minúsculas. Nunca
+  leva título, descrição, nomes, instância, logs nem anexos. O Triagelio lê o resto pelo Executor.
+- **Repetições:** a leitura do Plane faz até 2 tentativas, com 2 s de intervalo, e a entrega ao
+  OpenBot até 3, com 5 s. Ao contrário das chamadas ao adaptador, repetir aqui é seguro: o
+  OpenBot responde `200` a um `X-OpenBot-Delivery-Id` que já tem, durante 7 dias. Um replay do
+  Vortex dá o mesmo `event_id` e não arranca outra execução do Triagelio. Não há mais
+  tentativas depois destas: o pedido fica no Plane e a falha no journal.
+- **Falhas:** nunca afetam a resposta, o ticket nem o Telegram, porque todos os nós continuam
+  em caso de erro. Como o workflow não guarda execuções, cada falha escreve uma linha JSON no
+  journal do n8n, depois do prefixo `[Workflow "…"][Node "…"]`:
+
+  ```text
+  {"event":"triagelio_delivery_failed","reason":"triagelio_unavailable","event_id":"vortex.request.created:VRTX-123","http_status":503}
+  ```
+
+| `reason` | Causa |
+| --- | --- |
+| `destination_invalid` | `TRIAGE_DESTINATION` com um valor desconhecido |
+| `triagelio_unconfigured` | Falta ou é inválido `TRIAGELIO_WEBHOOK_URL`, `TRIAGELIO_WEBHOOK_SECRET`, `VORTEX_INTAKE_PLANE_API_KEY` ou um campo do `Config` |
+| `plane_unavailable` | A leitura do Plane falhou. Leva `plane_work_item_id` e `http_status` |
+| `plane_unexpected` | O work item lido não é o confirmado ou não é do projeto configurado. Leva `plane_work_item_id` |
+| `triagelio_unavailable` | O OpenBot respondeu `429` ou `503`, ou não respondeu: o anfitrião estava ocupado ou desligado e o relay não guardou nada |
+| `triagelio_rejected` | Outra resposta do OpenBot. Leva `http_status` |
+| `triagelio_event_failed` | Erro inesperado ao montar ou assinar o evento |
+
+A linha nunca leva o URL, os cabeçalhos, o corpo nem a resposta. Para as linhas chegarem ao
+journal, `/opt/n8n.env` precisa de `CODE_ENABLE_STDOUT=true`. Sem esta opção, as falhas não deixam
+rasto. É uma opção global do n8n: antes de a ligar, confirme que nenhum Code node de outros
+workflows escreve dados pessoais com `console.log`. Procure as falhas com
+`journalctl -u n8n | grep triagelio_delivery_failed`.
+
+### Publicar e verificar
+
+Na janela de publicação, atualize o workflow existente `ILGYB3HmUcG5Fz4g` por operações nos nós,
+como no [Telegram](#configurar-fora-do-git). Não importe o JSON por cima: apagaria o chat id e a
+credencial do Telegram. Acrescente ao `Config` os três campos do Plane e os cinco nós do
+Triagelio, com as ligações do JSON do repo. Com `TRIAGE_DESTINATION` vazio, a publicação não muda
+nada.
+
+Depois do corte, envie um pedido v2 sintético, como em [Verificar](#verificar), e confirme no
+histórico da rotina um evento com a referência do ticket de teste. Repetir o mesmo pedido não cria
+outro ticket nem outra execução do Triagelio.
 
 ## Recuperação operacional
 
@@ -361,7 +427,7 @@ Os ficheiros binários estão incluídos; executar testes não requer Pillow/Pyt
 
 Testes cobrem validação, limite exato, HTML, contrato real HTTP (loopback), pipeline
 Plane/storage com mocks, schema de resposta, crash/restart, resultado ambíguo,
-concorrência, replay, expiração e perda de confirmação; e links de logs (`tests/links.test.mjs`: scanners GET/HEAD, concorrência, interrupção, crash, expiry, replay, adulteração, headers/CSP, configuração); e a notificação Telegram (`tests/notify.test.mjs`: só após confirmação, chat id em falta, escape HTML, truncagem, ordem no grafo, sem segredos no JSON). Estes testes são offline; a evidência de validação no LXC e na instância real
+concorrência, replay, expiração e perda de confirmação; e links de logs (`tests/links.test.mjs`: scanners GET/HEAD, concorrência, interrupção, crash, expiry, replay, adulteração, headers/CSP, configuração); e a notificação Telegram (`tests/notify.test.mjs`: só após confirmação, chat id em falta, escape HTML, truncagem, ordem no grafo, sem segredos no JSON); e o aviso ao Triagelio (`tests/triagelio.test.mjs`: desligado por omissão, só após confirmação, leitura do Plane, assinatura OpenBot, replay, registo de falhas sem dados, grafo e retries, sem segredos no JSON). Estes testes são offline; a evidência de validação no LXC e na instância real
 fica separada em `deployment-status.md`.
 
 ## Fontes de compatibilidade

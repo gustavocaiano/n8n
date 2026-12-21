@@ -5,6 +5,10 @@ const uuid = (value) => typeof value === 'string' &&
 const integrationMarker = (value) => value != null && value !== '';
 const maxBodyBytes = 1024 * 1024;
 const ticketCreated = 'abilio.ticket.created';
+const requesterReplied = 'abilio.ticket.requester_replied';
+const ticketReference = /^TKT-[A-Z0-9][A-Z0-9-]{0,59}$/;
+// Abílio message IDs are positive decimals without leading zeros.
+const messageId = /^[1-9][0-9]{0,18}$/;
 const commentCreated = 'workitem.comment.created';
 const closeCommand = /^@hermes fecha no Abílio(?: — disponível na (v?[0-9]{1,4}(?:\.[0-9]{1,4}){0,2}))?$/u;
 
@@ -100,13 +104,16 @@ async function receive() {
   if (!event || typeof event !== 'object' || Array.isArray(event)) return reply(400, 'invalid_json');
 
   if (abilio) {
-    const { ticket_reference, event_id } = event;
-    if (event.event_type !== ticketCreated || typeof ticket_reference !== 'string' ||
-        !/^TKT-[A-Z0-9][A-Z0-9-]{0,59}$/.test(ticket_reference) ||
-        event_id !== `${ticketCreated}:${ticket_reference}`) {
+    const { event_type: type, event_id, ticket_reference } = event;
+    const key = `${type}:${ticket_reference}`;
+    if (typeof ticket_reference !== 'string' || !ticketReference.test(ticket_reference) ||
+        typeof event_id !== 'string' || !(
+          (type === ticketCreated && event_id === key) ||
+          (type === requesterReplied && event_id.startsWith(`${key}:`) &&
+            messageId.test(event_id.slice(key.length + 1))))) {
       return reply(422, 'invalid_event');
     }
-    return { event: { event_type: ticketCreated, event_id, ticket_reference } };
+    return { event: { event_type: type, event_id, ticket_reference } };
   }
 
   // @plane-only

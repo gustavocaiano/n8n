@@ -59,7 +59,12 @@ test('workflow isolates the legacy ACK from the v2 completion gate and disables 
   assert.equal(workflow.nodes.find((n) => n.name === 'Legacy received').parameters.options.responseCode, 202);
   assert.equal(workflow.connections['Legacy client?'].main[0][0].node, 'Legacy received');
   assert.equal(workflow.connections['Legacy client?'].main[1][0].node, 'Has files?');
-  for (const n of workflow.nodes.filter((n) => n.type.endsWith('.httpRequest'))) {
+  // Calls to the adapter create tickets: never retried blindly. The Triagelio branch has its own test.
+  const adapterCalls = workflow.nodes.filter((n) => n.type.endsWith('.httpRequest') &&
+    n.parameters.url === "={{ $('Config').first().json.intakeUrl }}");
+  assert.deepEqual(adapterCalls.map((n) => n.name).sort(),
+    ['Deliver JSON', 'Deliver attachment and logs', 'Deliver logs', 'Deliver with attachment']);
+  for (const n of adapterCalls) {
     assert.equal(n.retryOnFail, false);
     assert.equal(n.parameters.options.timeout, n.name.includes('logs') ? 50000 : 22000);
     assert.equal(n.parameters.options.redirect.redirect.followRedirects, false);
