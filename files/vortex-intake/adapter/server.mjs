@@ -98,6 +98,7 @@ export function configFromEnv(env) {
     directory: env.VORTEX_INTAKE_DATA_DIR || '/data',
     projectIdentifier: env.VORTEX_INTAKE_PLANE_PROJECT_IDENTIFIER || 'VORTEX',
     logsRetentionDays: Number(env.VORTEX_INTAKE_LOGS_RETENTION_DAYS || DEFAULT_RETENTION_DAYS),
+    cittyUrl: env.VORTEX_INTAKE_CITTY_URL || 'https://citty.ai.nforensic.site',
     // One-time logs links: disabled unless a public HTTPS base URL is set.
     logsLinkBase: env.VORTEX_INTAKE_LOGS_LINK_BASE || '',
     logsLinkTtlDays: Number(env.VORTEX_INTAKE_LOGS_LINK_TTL_DAYS || MAX_TTL_DAYS),
@@ -106,6 +107,8 @@ export function configFromEnv(env) {
     downloadPort: Number(env.VORTEX_INTAKE_DOWNLOAD_PORT || 8087),
     downloadAllowedPeers: validPeerList(env.VORTEX_INTAKE_DOWNLOAD_ALLOWED_PEERS || ''),
   };
+  const citty = new URL(config.cittyUrl);
+  if (citty.protocol !== 'https:' || citty.origin !== config.cittyUrl) throw new Error('Invalid Citty origin');
   if (config.logsLinkBase) {
     const base = new URL(config.logsLinkBase);
     if (base.protocol !== 'https:' || base.username || base.password || base.search || base.hash ||

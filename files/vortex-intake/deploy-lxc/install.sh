@@ -50,10 +50,11 @@ PY
 tar -C / -czf "$BACKUP/config-code.tgz" -T "$BACKUP/files.txt"
 (systemctl is-active vortex-intake.service || true) > "$BACKUP/was-active"
 (systemctl is-enabled vortex-intake.service || true) > "$BACKUP/was-enabled" 2>/dev/null
-# Drain before a consistent SQLite/WAL + private logs backup; never reset state.
+# Drain before a consistent SQLite/WAL backup; never reset state. Received logs stay
+# out: a copy would outlive their retention, and this script never touches them.
 if systemctl is-active --quiet vortex-intake.service; then systemctl stop vortex-intake.service; fi
 if [ -d /var/lib/vortex-intake ]; then
-  tar -C /var/lib -czf "$BACKUP/data.tgz" vortex-intake
+  tar -C /var/lib --exclude=vortex-intake/logs -czf "$BACKUP/data.tgz" vortex-intake
 fi
 # Any failure now leaves the workflow untouched; use the backup/runbook to recover.
 getent passwd vortex-intake >/dev/null || useradd --system --user-group --home-dir /var/lib/vortex-intake --no-create-home --shell /usr/sbin/nologin vortex-intake

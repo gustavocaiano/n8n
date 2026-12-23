@@ -65,6 +65,13 @@ test('stays silent until a real chat id is configured (placeholder, empty, junk)
   }
 });
 
+test('logs kept in Citty are mentioned like the ones received here', () => {
+  const p = { ...payload, diagnostic: { hours: 48, bytes: 48213, truncated: true, sha256: 'must not appear' } };
+  const message = text({ request: valid(p), outcome: confirmed({ logs_ref: logsRef }) });
+  assert.ok(message.endsWith('\n🧾 Logs 48 h: 48213 bytes (truncados)\nTicket: VORTEX-22'), message);
+  assert.ok(!message.includes('must not appear'));
+});
+
 test('attachment and logs are only mentioned, never included; the ticket number comes from logs_ref', () => {
   const withLogs = { ...payload, logs: { included: true, hours: 48, bytes: 2097152, truncated: true, secret: 'must not appear' } };
   const message = text({ request: valid(withLogs, { hasAttachment: true, hasLogs: true }), outcome: confirmed({ attachment_id: issueId, logs_ref: logsRef }) });

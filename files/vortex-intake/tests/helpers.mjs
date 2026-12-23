@@ -8,7 +8,7 @@ import { LogStore } from '../adapter/logstore.mjs';
 import { LinkStore } from '../adapter/links.mjs';
 
 export const config = { baseUrl: 'https://plane.invalid', workspace: 'test', project: 'test', apiKey: 'not-a-secret-test-only',
-  storageOrigins: ['https://storage.invalid'], bugLabel: 'bug-label', featureLabel: 'feature-label' };
+  storageOrigins: ['https://storage.invalid'], cittyUrl: 'https://citty.invalid', bugLabel: 'bug-label', featureLabel: 'feature-label' };
 export const payload = { schema_version: 2, request_id: '4b258dc1-9fa4-468d-8aac-107142d6fb11', type: 'bug', title: 'Teste de anexo',
   description: 'Um exemplo local, sem dados pessoais.', version: '3.1.0', instance: { name: 'NUC de teste', url: 'https://nuc.invalid' },
   user: { name: 'Utilizador de teste', username: 'teste' }, reported_at: '2026-11-05T12:00:00+00:00', website: '' };
