@@ -29,7 +29,8 @@ const contains = async (tag, sha) =>
   tag.sha === sha || (await get(`/repository/merge_base?refs[]=${sha}&refs[]=${tag.sha}`)).id === sha;
 
 const since = new Date(Date.now() - 90 * 24 * 60 * 60 * 1000).toISOString();
-const published = new Set();
+// Ticket → when the last of its fixes in this version was merged.
+const published = new Map();
 // Tickets with another fix that is not in this version: still open, or merged after it.
 const pending = new Set();
 for (let page = 1; page <= maxPages; page += 1) {
@@ -42,12 +43,15 @@ for (let page = 1; page <= maxPages; page += 1) {
     if (mr.state !== 'merged') pending.add(reference);
     else if (!commit.test(sha ?? '')) continue;
     else if (!await contains(released, sha)) pending.add(reference);
-    else if (!(previous && await contains(previous, sha))) published.add(reference);
+    else if (!(previous && await contains(previous, sha))) {
+      const last = published.get(reference) ?? '';
+      published.set(reference, mr.merged_at > last ? mr.merged_at : last);
+    }
   }
   if (mrs.length < 100) break;
 }
 
-return [...published].map((reference) => ({
+return [...published].map(([reference, mergedAt]) => ({
   json: {
     event: {
       event_type: eventType,
@@ -55,6 +59,7 @@ return [...published].map((reference) => ({
       ticket_reference: reference,
       app,
       confirmed_version: version,
+      fix_merged_at: mergedAt,
       other_fixes_pending: pending.has(reference),
     },
   },

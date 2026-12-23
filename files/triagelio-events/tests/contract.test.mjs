@@ -104,7 +104,9 @@ test('everything else is refused or ignored', async () => {
 
 const sha = (letter) => letter.repeat(40);
 const tag = (name, letter) => ({ name, commit: { id: sha(letter) } });
-const mr = (source_branch, letter, more = {}) => ({ source_branch, state: 'merged', merge_commit_sha: sha(letter), ...more });
+const mr = (source_branch, letter, more = {}) => ({
+  source_branch, state: 'merged', merge_commit_sha: sha(letter), merged_at: `2026-12-2${letter}T10:00:00.000Z`, ...more,
+});
 
 // history: tag commit → the commits it contains.
 function gitlab({ tags, mrs, history }) {
@@ -154,6 +156,7 @@ test('a ticket is announced only in the first stable version that has its fix', 
     ticket_reference: 'TKT-261223-1MZB',
     app: 'Abílio',
     confirmed_version: 'v3.2.0',
+    fix_merged_at: '2026-12-21T10:00:00.000Z',
     other_fixes_pending: false,
   });
 });
@@ -175,6 +178,8 @@ test('it says when the same ticket has another fix that is not in this version',
   assert.deepEqual(found.map(({ event }) => [event.ticket_reference, event.other_fixes_pending]), [
     ['TKT-261223-AAAA', true], ['TKT-261223-BBBB', true], ['TKT-261223-CCCC', false], ['TKT-261223-DDDD', false],
   ]);
+  // Two fixes in the same version: the time of the last one.
+  assert.equal(found[3].event.fix_merged_at, '2026-12-28T10:00:00.000Z');
 });
 
 test('it reads every page, and a release with no ticket fixes says nothing', async () => {

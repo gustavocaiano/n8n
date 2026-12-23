@@ -29,10 +29,10 @@ O número no `event_id` é o do MR. Vale para os merges dos agentes e para os qu
 2. O n8n aceita só `action: create` e tags `vX.Y.Z`.
 3. Espera 30 minutos. O servidor do Abílio procura imagens novas de 5 em 5 minutos, por isso a versão já está em uso quando o requerente for avisado.
 4. Lê no GitLab, com `GITLAB_API_TOKEN`, os MR dos últimos 90 dias que entraram a partir de um ramo `openbot/<referência>`. Conta os que têm o commit do merge nesta tag e não na versão estável anterior.
-5. Envia um evento por ticket. O `other_fixes_pending` é `true` quando o mesmo ticket tem outro MR ainda aberto, ou integrado depois desta versão:
+5. Envia um evento por ticket. O `fix_merged_at` é a hora do merge da última correção que saiu na versão. O `other_fixes_pending` é `true` quando o mesmo ticket tem outro MR ainda aberto, ou integrado depois desta versão. Com os dois, o Triagelio não fecha um ticket que ainda tem trabalho em curso:
 
    ```json
-   {"event_type":"ticket.fix.published","event_id":"ticket.fix.published:TKT-261223-AB12:v3.2.0","ticket_reference":"TKT-261223-AB12","app":"Abílio","confirmed_version":"v3.2.0","other_fixes_pending":false}
+   {"event_type":"ticket.fix.published","event_id":"ticket.fix.published:TKT-261223-AB12:v3.2.0","ticket_reference":"TKT-261223-AB12","app":"Abílio","confirmed_version":"v3.2.0","fix_merged_at":"2026-12-23T14:43:18.000Z","other_fixes_pending":false}
    ```
 
 ## Entrega que insiste
