@@ -45,7 +45,7 @@ As esperas ficam na base de dados do n8n e sobrevivem a um reinício. Uma falha 
 
 Depois do merge humano, numa cópia de segurança recente:
 
-1. Importe os dois ficheiros com `n8n import:workflow --input=…` e publique-os com `n8n publish:workflow --id=…`, primeiro o `TriagelioDeliveryV1`. Reinicie o n8n.
+1. Importe os dois ficheiros com `n8n import:workflow --input=…` e publique-os com `n8n publish:workflow --id=…`, primeiro o `TriagelioDeliveryV1`. Não é preciso reiniciar: o n8n aplica-os em segundos.
 2. Em cada um dos dois projetos do GitLab, crie um webhook com o URL acima, o segredo de `WEBHOOK_SECRET` e só **Merge request events** e **Releases events**.
 3. Em **Settings → Webhooks**, use **Test → Releases events** e confirme a resposta `202`. O teste usa a versão mais recente.
 
