@@ -102,6 +102,66 @@ test('everything else is refused or ignored', async () => {
   assert.deepEqual(await verify(null), ignored);
 });
 
+// The server's answer: when the running image was built. The tag: when its commit was made.
+function server({ built, committed = '2026-12-23T14:30:04.000+00:00' }) {
+  const requests = [];
+  return {
+    requests,
+    helpers: {
+      async httpRequest({ url, headers, returnFullResponse }) {
+        requests.push(url);
+        if (url === 'https://ab.sv.nforensic.com/build/manifest.json') {
+          assert.equal(headers, undefined, 'the GitLab token stays out of this request');
+          assert.equal(returnFullResponse, true);
+          if (built === 'down') throw new Error('502');
+          return { headers: { 'last-modified': built }, body: {} };
+        }
+        assert.equal(url, 'https://gitlab.pdmfc.com/api/v4/projects/novaforensic%2Fabilio/repository/tags/v3.2.0');
+        assert.deepEqual(headers, { 'PRIVATE-TOKEN': env.GITLAB_API_TOKEN });
+        if (committed === 'down') throw new Error('503');
+        return { name: 'v3.2.0', commit: { committed_date: committed } };
+      },
+    },
+  };
+}
+const ask = (state, input = {}, { project = 'novaforensic/abilio', logs } = {}) =>
+  run('releases', 'Ask for the running version', input,
+    { references: { 'Verify event': { project, app: 'any', version: 'v3.2.0' } }, helpers: server(state).helpers, logs });
+
+test('a version of the Abílio is in use when the running image was built after its commit', async () => {
+  // The real dates of v3.2.0, then an image from the day before.
+  assert.deepEqual(await ask({ built: 'Wed, 23 Dec 2026 14:30:48 GMT' }), [{ running: true, turn: 1 }]);
+  assert.deepEqual(await ask({ built: 'Tue, 22 Dec 2026 16:01:20 GMT' }), [{ running: false, turn: 1 }]);
+  // The commit date can come in another time zone.
+  assert.deepEqual(await ask({ built: 'Wed, 23 Dec 2026 14:30:48 GMT', committed: '2026-12-23T15:30:49.000+01:00' }),
+    [{ running: false, turn: 1 }]);
+});
+
+test('without an answer it asks again, for a day, and then says so once', async () => {
+  const logs = [];
+  for (const state of [{ built: 'down' }, { built: undefined }, { built: 'Wed, 23 Dec 2026 14:30:48 GMT', committed: 'down' }]) {
+    assert.deepEqual(await ask(state, { turn: 5 }, { logs }), [{ running: false, turn: 6 }]);
+  }
+  assert.deepEqual(await ask({ built: 'down' }, { turn: 142 }, { logs }), [{ running: false, turn: 143 }]);
+  assert.deepEqual(logs, []);
+  assert.deepEqual(await ask({ built: 'down' }, { turn: 143 }, { logs }), []);
+  assert.deepEqual(logs.map((line) => JSON.parse(line)),
+    [{ event: 'triagelio_release_not_running', project: 'novaforensic/abilio', version: 'v3.2.0' }]);
+  // The last turn still counts.
+  assert.deepEqual(await ask({ built: 'Wed, 23 Dec 2026 14:30:48 GMT' }, { turn: 143 }), [{ running: true, turn: 144 }]);
+});
+
+test('a version of the Vortex waits half an hour and asks nobody', async () => {
+  const { helpers, requests } = server({ built: 'down' });
+  const turns = [];
+  for (const input of [{}, { turn: 1 }, { turn: 2 }]) {
+    turns.push(...await run('releases', 'Ask for the running version', input,
+      { references: { 'Verify event': { project: 'novaforensic/vortex', app: 'Vortex', version: 'v3.2.0' } }, helpers }));
+  }
+  assert.deepEqual(turns, [{ running: false, turn: 1 }, { running: false, turn: 2 }, { running: true, turn: 3 }]);
+  assert.deepEqual(requests, []);
+});
+
 const sha = (letter) => letter.repeat(40);
 const tag = (name, letter) => ({ name, commit: { id: sha(letter) } });
 const mr = (source_branch, letter, more = {}) => ({
@@ -255,7 +315,10 @@ test('no workflow keeps executions, and the release workflow answers GitLab befo
   assert.equal(connections['Fix or stable version?'].main[0][0].node, 'Accept');
   assert.equal(connections.Accept.main[0][0].node, 'Merged fix?');
   // A merged fix is told at once. A version waits until it is running.
-  assert.deepEqual(connections['Merged fix?'].main.map(([next]) => next.node), ['Tell the Triagelio', 'Wait 30 minutes']);
+  assert.deepEqual(connections['Merged fix?'].main.map(([next]) => next.node), ['Tell the Triagelio', 'Wait 10 minutes']);
+  assert.equal(connections['Wait 10 minutes'].main[0][0].node, 'Ask for the running version');
+  assert.equal(connections['Ask for the running version'].main[0][0].node, 'Version running?');
+  assert.deepEqual(connections['Version running?'].main.map(([next]) => next.node), ['Find published fixes', 'Wait 10 minutes']);
   assert.equal(node('releases', 'Tell the Triagelio').parameters.workflowId.value, workflows.delivery.id);
   assert.equal(node('releases', 'Tell the Triagelio').parameters.options.waitForSubWorkflow, false);
 });

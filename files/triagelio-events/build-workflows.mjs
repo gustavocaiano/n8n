@@ -96,24 +96,29 @@ const releases = workflow('releases', 'GitLab merge or release → fixed tickets
   respond('Refuse or ignore', '={{ $json.status }}', '={{ JSON.stringify({ status: $json.result }) }}', [660, 220]);
   // A merged fix has its event ready. A version still needs to be searched for fixes.
   decide('Merged fix?', '={{ $json.event !== undefined }}', [880, 0]);
-  // The Abílio server looks for new images every 5 minutes: by then the version is running.
-  add('Wait 30 minutes', 'wait', 1.1, { amount: 30, unit: 'minutes' }, [1100, 220],
+  // The requester is told when the version is running, not when it is published.
+  add('Wait 10 minutes', 'wait', 1.1, { amount: 10, unit: 'minutes' }, [1100, 220],
     { webhookId: 'triagelio-releases-wait' });
-  add('Find published fixes', 'code', 2, { jsCode: code('release-fixes.js') }, [1320, 220],
+  js('Ask for the running version', 'release-running.js', [1320, 220]);
+  decide('Version running?', '={{ $json.running }}', [1540, 220]);
+  add('Find published fixes', 'code', 2, { jsCode: code('release-fixes.js') }, [1760, 220],
     { retryOnFail: true, maxTries: 5, waitBetweenTries: 5000 });
   add('Tell the Triagelio', 'executeWorkflow', 1.2, {
     workflowId: { __rl: true, mode: 'id', value: ids.delivery },
     mode: 'each',
     options: { waitForSubWorkflow: false },
-  }, [1540, 0]);
+  }, [1980, 0]);
   edge('Webhook', 'Verify event');
   edge('Verify event', 'Fix or stable version?');
   edge('Fix or stable version?', 'Accept');
   edge('Fix or stable version?', 'Refuse or ignore', 1);
   edge('Accept', 'Merged fix?');
   edge('Merged fix?', 'Tell the Triagelio');
-  edge('Merged fix?', 'Wait 30 minutes', 1);
-  edge('Wait 30 minutes', 'Find published fixes');
+  edge('Merged fix?', 'Wait 10 minutes', 1);
+  edge('Wait 10 minutes', 'Ask for the running version');
+  edge('Ask for the running version', 'Version running?');
+  edge('Version running?', 'Find published fixes');
+  edge('Version running?', 'Wait 10 minutes', 1);
   edge('Find published fixes', 'Tell the Triagelio');
 });
 
