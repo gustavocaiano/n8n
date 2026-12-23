@@ -3,7 +3,7 @@
 const { createHmac } = require('crypto');
 const { event, attempt = 1 } = $input.first().json;
 // Only events that no sender delivers again. Abílio and Plane repeat their own.
-const allowed = ['ticket.fix.published', 'vortex.request.created'];
+const allowed = ['ticket.fix.merged', 'ticket.fix.published', 'vortex.request.created'];
 
 if (!allowed.includes(event?.event_type) || typeof event.event_id !== 'string' ||
     !/^[A-Za-z0-9][A-Za-z0-9._:-]{0,255}$/.test(event.event_id)) {

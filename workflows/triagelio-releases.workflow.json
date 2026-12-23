@@ -1,6 +1,6 @@
 {
   "id": "TriagelioReleasesV1",
-  "name": "GitLab release → fixed tickets → Triagelio",
+  "name": "GitLab merge or release → fixed tickets → Triagelio",
   "nodes": [
     {
       "id": "triagelio-releases-webhook",
@@ -21,8 +21,8 @@
       "webhookId": "triagelio-releases-webhook"
     },
     {
-      "id": "triagelio-releases-verify-release",
-      "name": "Verify release",
+      "id": "triagelio-releases-verify-event",
+      "name": "Verify event",
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
       "position": [
@@ -30,12 +30,12 @@
         0
       ],
       "parameters": {
-        "jsCode": "// GitLab calls this when a release is created in the Abílio or the Vortex project.\n// Only the project and the tag go on: the release notes never leave this node.\nconst { createHash, timingSafeEqual } = require('crypto');\nconst reply = (status, result) => ({ status, result });\n// GitLab project → the name of the application in the event.\nconst apps = { 'novaforensic/abilio': 'Abílio', 'novaforensic/vortex': 'Vortex' };\nconst stable = /^v[0-9]{1,4}\\.[0-9]{1,4}\\.[0-9]{1,6}$/;\nconst digest = (value) => createHash('sha256').update(value, 'utf8').digest();\n\nfunction receive() {\n  const { headers, body } = $input.first().json;\n  // The same secret as the GitLab ↔ Plane bridge: one secret for every GitLab webhook.\n  const secret = $env.WEBHOOK_SECRET;\n  if (!secret || !$env.GITLAB_API_TOKEN) return reply(503, 'unconfigured');\n  const token = headers?.['x-gitlab-token'];\n  if (typeof token !== 'string' || !timingSafeEqual(digest(token), digest(secret))) return reply(401, 'invalid_token');\n  if (String($env.TRIAGE_DESTINATION ?? '').trim().toLowerCase() !== 'triagelio') return reply(200, 'ignored');\n\n  const project = body?.project?.path_with_namespace;\n  if (body?.object_kind !== 'release' || body.action !== 'create' || typeof project !== 'string' ||\n      !Object.hasOwn(apps, project) || typeof body.tag !== 'string' || !stable.test(body.tag)) {\n    return reply(200, 'ignored');\n  }\n  return { project, app: apps[project], version: body.tag };\n}\n\nreturn [{ json: receive() }];\n"
+        "jsCode": "// GitLab calls this when a release is created or a merge request changes in the Abílio or the\n// Vortex project. Only references go on: titles, descriptions and notes never leave this node.\nconst { createHash, timingSafeEqual } = require('crypto');\nconst reply = (status, result) => ({ status, result });\n// GitLab project → the name of the application in the event.\nconst apps = { 'novaforensic/abilio': 'Abílio', 'novaforensic/vortex': 'Vortex' };\nconst stable = /^v[0-9]{1,4}\\.[0-9]{1,4}\\.[0-9]{1,6}$/;\n// The specialists open their threads in openbot/<reference>. A second attempt can add a suffix.\nconst branch = /^openbot\\/(tkt-[0-9]{6}-[a-z0-9]{4}|vrtx-[1-9][0-9]*)(?:-[a-z0-9-]+)?$/;\nconst digest = (value) => createHash('sha256').update(value, 'utf8').digest();\n\nfunction receive() {\n  const { headers, body } = $input.first().json;\n  // The same secret as the GitLab ↔ Plane bridge: one secret for every GitLab webhook.\n  const secret = $env.WEBHOOK_SECRET;\n  if (!secret || !$env.GITLAB_API_TOKEN) return reply(503, 'unconfigured');\n  const token = headers?.['x-gitlab-token'];\n  if (typeof token !== 'string' || !timingSafeEqual(digest(token), digest(secret))) return reply(401, 'invalid_token');\n  if (String($env.TRIAGE_DESTINATION ?? '').trim().toLowerCase() !== 'triagelio') return reply(200, 'ignored');\n\n  const project = body?.project?.path_with_namespace;\n  if (typeof project !== 'string' || !Object.hasOwn(apps, project)) return reply(200, 'ignored');\n  const app = apps[project];\n  if (body.object_kind === 'release' && body.action === 'create' && typeof body.tag === 'string' && stable.test(body.tag)) {\n    return { project, app, version: body.tag };\n  }\n  // A fix is ready when its branch enters the default branch: dev in the Abílio, nightly in the Vortex.\n  const mr = body.object_kind === 'merge_request' ? body.object_attributes : undefined;\n  const reference = branch.exec(mr?.source_branch)?.[1].toUpperCase();\n  if (reference && mr.action === 'merge' && mr.target_branch === body.project.default_branch && Number.isInteger(mr.iid)) {\n    const eventType = 'ticket.fix.merged';\n    return {\n      event: { event_type: eventType, event_id: `${eventType}:${reference}:${mr.iid}`, ticket_reference: reference, app },\n    };\n  }\n  return reply(200, 'ignored');\n}\n\nreturn [{ json: receive() }];\n"
       }
     },
     {
-      "id": "triagelio-releases-new-stable-version-",
-      "name": "New stable version?",
+      "id": "triagelio-releases-fix-or-stable-version-",
+      "name": "Fix or stable version?",
       "type": "n8n-nodes-base.if",
       "typeVersion": 2.2,
       "position": [
@@ -117,13 +117,46 @@
       }
     },
     {
+      "id": "triagelio-releases-merged-fix-",
+      "name": "Merged fix?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        880,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "continue",
+              "leftValue": "={{ $json.event !== undefined }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
       "id": "triagelio-releases-wait-30-minutes",
       "name": "Wait 30 minutes",
       "type": "n8n-nodes-base.wait",
       "typeVersion": 1.1,
       "position": [
-        880,
-        0
+        1100,
+        220
       ],
       "parameters": {
         "amount": 30,
@@ -137,11 +170,11 @@
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
       "position": [
-        1100,
-        0
+        1320,
+        220
       ],
       "parameters": {
-        "jsCode": "// Which of the agents' fixes came out for the first time in this version: the merge commit is in\n// this tag and not in the stable version before it. One item, with one event, for each ticket.\nconst { project, app, version } = $('Verify release').first().json;\nconst eventType = 'ticket.fix.published';\nconst commit = /^[0-9a-f]{40}$/;\n// The specialists open their threads in openbot/<reference>. A second attempt can add a suffix.\nconst branch = /^openbot\\/(tkt-[0-9]{6}-[a-z0-9]{4}|vrtx-[1-9][0-9]*)(?:-[a-z0-9-]+)?$/;\nconst maxPages = 10;\n\nconst get = (path) => this.helpers.httpRequest({\n  method: 'GET',\n  url: `https://gitlab.pdmfc.com/api/v4/projects/${encodeURIComponent(project)}${path}`,\n  headers: { 'PRIVATE-TOKEN': $env.GITLAB_API_TOKEN },\n  json: true,\n  timeout: 15000,\n});\nconst numbers = (name) => /^v([0-9]+)\\.([0-9]+)\\.([0-9]+)$/.exec(name)?.slice(1).map(Number);\nconst byVersion = (a, b) => a.parts[0] - b.parts[0] || a.parts[1] - b.parts[1] || a.parts[2] - b.parts[2];\n\nconst tags = (await get('/repository/tags?search=%5Ev&order_by=version&sort=desc&per_page=100'))\n  .map((tag) => ({ name: tag.name, parts: numbers(tag.name), sha: tag.commit?.id }))\n  .filter((tag) => tag.parts && commit.test(tag.sha))\n  .sort(byVersion);\nconst index = tags.findIndex((tag) => tag.name === version);\nif (index < 0) throw new Error(`Tag ${version} of ${project} was not found.`);\nconst released = tags[index];\nconst previous = tags[index - 1];\nconst contains = async (tag, sha) =>\n  tag.sha === sha || (await get(`/repository/merge_base?refs[]=${sha}&refs[]=${tag.sha}`)).id === sha;\n\nconst since = new Date(Date.now() - 90 * 24 * 60 * 60 * 1000).toISOString();\nconst references = new Set();\nfor (let page = 1; page <= maxPages; page += 1) {\n  const merged = await get('/merge_requests?state=merged&order_by=updated_at&sort=desc&per_page=100' +\n    `&updated_after=${since}&page=${page}`);\n  for (const mr of merged) {\n    const reference = branch.exec(mr.source_branch)?.[1].toUpperCase();\n    const sha = mr.merge_commit_sha ?? mr.squash_commit_sha;\n    if (!reference || references.has(reference) || !commit.test(sha ?? '')) continue;\n    if (await contains(released, sha) && !(previous && await contains(previous, sha))) references.add(reference);\n  }\n  if (merged.length < 100) break;\n}\n\nreturn [...references].map((reference) => ({\n  json: {\n    event: {\n      event_type: eventType,\n      event_id: `${eventType}:${reference}:${version}`,\n      ticket_reference: reference,\n      app,\n      confirmed_version: version,\n    },\n  },\n}));\n"
+        "jsCode": "// Which of the agents' fixes came out for the first time in this version: the merge commit is in\n// this tag and not in the stable version before it. One item, with one event, for each ticket.\nconst { project, app, version } = $('Verify event').first().json;\nconst eventType = 'ticket.fix.published';\nconst commit = /^[0-9a-f]{40}$/;\n// The specialists open their threads in openbot/<reference>. A second attempt can add a suffix.\nconst branch = /^openbot\\/(tkt-[0-9]{6}-[a-z0-9]{4}|vrtx-[1-9][0-9]*)(?:-[a-z0-9-]+)?$/;\nconst maxPages = 10;\n\nconst get = (path) => this.helpers.httpRequest({\n  method: 'GET',\n  url: `https://gitlab.pdmfc.com/api/v4/projects/${encodeURIComponent(project)}${path}`,\n  headers: { 'PRIVATE-TOKEN': $env.GITLAB_API_TOKEN },\n  json: true,\n  timeout: 15000,\n});\nconst numbers = (name) => /^v([0-9]+)\\.([0-9]+)\\.([0-9]+)$/.exec(name)?.slice(1).map(Number);\nconst byVersion = (a, b) => a.parts[0] - b.parts[0] || a.parts[1] - b.parts[1] || a.parts[2] - b.parts[2];\n\nconst tags = (await get('/repository/tags?search=%5Ev&order_by=version&sort=desc&per_page=100'))\n  .map((tag) => ({ name: tag.name, parts: numbers(tag.name), sha: tag.commit?.id }))\n  .filter((tag) => tag.parts && commit.test(tag.sha))\n  .sort(byVersion);\nconst index = tags.findIndex((tag) => tag.name === version);\nif (index < 0) throw new Error(`Tag ${version} of ${project} was not found.`);\nconst released = tags[index];\nconst previous = tags[index - 1];\nconst contains = async (tag, sha) =>\n  tag.sha === sha || (await get(`/repository/merge_base?refs[]=${sha}&refs[]=${tag.sha}`)).id === sha;\n\nconst since = new Date(Date.now() - 90 * 24 * 60 * 60 * 1000).toISOString();\n// Ticket → when the last of its fixes in this version was merged.\nconst published = new Map();\n// Tickets with another fix that is not in this version: still open, or merged after it.\nconst pending = new Set();\nfor (let page = 1; page <= maxPages; page += 1) {\n  const mrs = await get('/merge_requests?state=all&order_by=updated_at&sort=desc&per_page=100' +\n    `&updated_after=${since}&page=${page}`);\n  for (const mr of mrs) {\n    const reference = branch.exec(mr.source_branch)?.[1].toUpperCase();\n    if (!reference || mr.state === 'closed') continue;\n    const sha = mr.merge_commit_sha ?? mr.squash_commit_sha;\n    if (mr.state !== 'merged') pending.add(reference);\n    else if (!commit.test(sha ?? '')) continue;\n    else if (!await contains(released, sha)) pending.add(reference);\n    else if (!(previous && await contains(previous, sha))) {\n      const last = published.get(reference) ?? '';\n      published.set(reference, mr.merged_at > last ? mr.merged_at : last);\n    }\n  }\n  if (mrs.length < 100) break;\n}\n\nreturn [...published].map(([reference, mergedAt]) => ({\n  json: {\n    event: {\n      event_type: eventType,\n      event_id: `${eventType}:${reference}:${version}`,\n      ticket_reference: reference,\n      app,\n      confirmed_version: version,\n      fix_merged_at: mergedAt,\n      other_fixes_pending: pending.has(reference),\n    },\n  },\n}));\n"
       },
       "retryOnFail": true,
       "maxTries": 5,
@@ -153,7 +186,7 @@
       "type": "n8n-nodes-base.executeWorkflow",
       "typeVersion": 1.2,
       "position": [
-        1320,
+        1540,
         0
       ],
       "parameters": {
@@ -174,25 +207,25 @@
       "main": [
         [
           {
-            "node": "Verify release",
+            "node": "Verify event",
             "type": "main",
             "index": 0
           }
         ]
       ]
     },
-    "Verify release": {
+    "Verify event": {
       "main": [
         [
           {
-            "node": "New stable version?",
+            "node": "Fix or stable version?",
             "type": "main",
             "index": 0
           }
         ]
       ]
     },
-    "New stable version?": {
+    "Fix or stable version?": {
       "main": [
         [
           {
@@ -212,6 +245,24 @@
     },
     "Accept": {
       "main": [
+        [
+          {
+            "node": "Merged fix?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Merged fix?": {
+      "main": [
+        [
+          {
+            "node": "Tell the Triagelio",
+            "type": "main",
+            "index": 0
+          }
+        ],
         [
           {
             "node": "Wait 30 minutes",
