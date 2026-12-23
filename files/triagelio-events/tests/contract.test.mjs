@@ -36,12 +36,55 @@ const release = {
   project: { path_with_namespace: 'novaforensic/abilio' },
 };
 const verify = async (body, headers = { 'x-gitlab-token': env.WEBHOOK_SECRET }, overrides) =>
-  (await run('releases', 'Verify release', { headers, body }, { overrides }))[0];
+  (await run('releases', 'Verify event', { headers, body }, { overrides }))[0];
 
 test('a stable release of the Abílio or the Vortex goes on, with the project and the tag only', async () => {
   assert.deepEqual(await verify(release), { project: 'novaforensic/abilio', app: 'Abílio', version: 'v3.2.0' });
   const vortex = { ...release, project: { path_with_namespace: 'novaforensic/vortex' } };
   assert.deepEqual(await verify(vortex), { project: 'novaforensic/vortex', app: 'Vortex', version: 'v3.2.0' });
+});
+
+const merge = {
+  object_kind: 'merge_request',
+  project: { path_with_namespace: 'novaforensic/abilio', default_branch: 'dev' },
+  object_attributes: {
+    action: 'merge', iid: 474, source_branch: 'openbot/tkt-261223-1mzb', target_branch: 'dev',
+    title: 'title that must not go on', description: 'text that must not go on',
+  },
+};
+const changed = (attributes, project) => ({
+  ...merge,
+  project: { ...merge.project, ...project },
+  object_attributes: { ...merge.object_attributes, ...attributes },
+});
+
+test('a fix that enters the default branch goes on with its reference only', async () => {
+  assert.deepEqual(await verify(merge), {
+    event: {
+      event_type: 'ticket.fix.merged',
+      event_id: 'ticket.fix.merged:TKT-261223-1MZB:474',
+      ticket_reference: 'TKT-261223-1MZB',
+      app: 'Abílio',
+    },
+  });
+  // A second attempt has another merge request, so another event.
+  const second = await verify(changed({ iid: 480, source_branch: 'openbot/tkt-261223-1mzb-2' }));
+  assert.equal(second.event.event_id, 'ticket.fix.merged:TKT-261223-1MZB:480');
+  const vortex = { path_with_namespace: 'novaforensic/vortex', default_branch: 'nightly' };
+  const { event } = await verify(changed({ iid: 9, source_branch: 'openbot/vrtx-50', target_branch: 'nightly' }, vortex));
+  assert.deepEqual([event.ticket_reference, event.app], ['VRTX-50', 'Vortex']);
+});
+
+test('other changes to a merge request are ignored', async () => {
+  const ignored = { status: 200, result: 'ignored' };
+  for (const body of [
+    changed({ action: 'open' }), changed({ action: 'update' }), changed({ action: 'close' }), changed({ iid: null }),
+    changed({ target_branch: 'main' }), changed({ source_branch: 'dev', target_branch: 'main' }),
+    changed({ source_branch: 'openbot/tidy-docs' }), changed({ source_branch: 't3/tkt-261223-1mzb' }),
+    changed({ source_branch: null }), changed({}, { path_with_namespace: 'novaforensic/racso' }),
+    { ...merge, object_attributes: null }, { ...merge, object_kind: 'note' },
+  ]) assert.deepEqual(await verify(body), ignored, JSON.stringify(body.object_attributes));
+  assert.deepEqual(await verify(merge, {}), { status: 401, result: 'invalid_token' });
 });
 
 test('everything else is refused or ignored', async () => {
@@ -61,10 +104,10 @@ test('everything else is refused or ignored', async () => {
 
 const sha = (letter) => letter.repeat(40);
 const tag = (name, letter) => ({ name, commit: { id: sha(letter) } });
-const mr = (source_branch, letter, more = {}) => ({ source_branch, merge_commit_sha: sha(letter), ...more });
+const mr = (source_branch, letter, more = {}) => ({ source_branch, state: 'merged', merge_commit_sha: sha(letter), ...more });
 
 // history: tag commit → the commits it contains.
-function gitlab({ tags, merged, history }) {
+function gitlab({ tags, mrs, history }) {
   const requests = [];
   return {
     requests,
@@ -79,7 +122,7 @@ function gitlab({ tags, merged, history }) {
         if (pathname.endsWith('/repository/tags')) return tags;
         if (pathname.endsWith('/merge_requests')) {
           const page = Number(searchParams.get('page'));
-          return merged.slice((page - 1) * 100, page * 100);
+          return mrs.slice((page - 1) * 100, page * 100);
         }
         const [commit, of] = searchParams.getAll('refs[]');
         return { id: history[of]?.includes(commit) ? commit : sha('0') };
@@ -87,13 +130,13 @@ function gitlab({ tags, merged, history }) {
     },
   };
 }
-const verified = { 'Verify release': { project: 'novaforensic/abilio', app: 'Abílio', version: 'v3.2.0' } };
+const verified = { 'Verify event': { project: 'novaforensic/abilio', app: 'Abílio', version: 'v3.2.0' } };
 const tags = [tag('v3.10.0', 'e'), tag('v3.2.0', 'c'), tag('v3.1.9', 'b'), tag('nightly-1', 'f'), tag('v3.1.10', 'd')];
 
 test('a ticket is announced only in the first stable version that has its fix', async () => {
   const { helpers } = gitlab({
     tags,
-    merged: [
+    mrs: [
       mr('openbot/tkt-261223-1mzb', '1'), mr('openbot/tkt-261220-aaaa', '2'), mr('openbot/tkt-261224-bbbb', '3'),
       mr('openbot/vrtx-50', '4'), mr('openbot/tkt-261222-cccc-2', '5'), mr('t3/tkt-261221-dddd', '6'),
       mr('openbot/tidy-docs', '7'), mr('openbot/tkt-261219-eeee', '8', { merge_commit_sha: null, squash_commit_sha: sha('8') }),
@@ -111,22 +154,42 @@ test('a ticket is announced only in the first stable version that has its fix', 
     ticket_reference: 'TKT-261223-1MZB',
     app: 'Abílio',
     confirmed_version: 'v3.2.0',
+    other_fixes_pending: false,
   });
+});
+
+test('it says when the same ticket has another fix that is not in this version', async () => {
+  const { helpers } = gitlab({
+    tags,
+    mrs: [
+      mr('openbot/tkt-261223-aaaa', '1'), mr('openbot/tkt-261223-aaaa-2', '2'),
+      mr('openbot/tkt-261223-bbbb', '3'), mr('openbot/tkt-261223-bbbb-2', '4', { state: 'opened', merge_commit_sha: null }),
+      mr('openbot/tkt-261223-cccc', '5'), mr('openbot/tkt-261223-cccc-2', '6', { state: 'closed', merge_commit_sha: null }),
+      mr('openbot/tkt-261223-dddd', '7'), mr('openbot/tkt-261223-dddd-2', '8'),
+      // Only another fix still to come out: nothing to say in this version.
+      mr('openbot/tkt-261223-eeee', '9', { state: 'opened', merge_commit_sha: null }),
+    ],
+    history: { [sha('c')]: ['1', '3', '5', '7', '8'].map(sha) },
+  });
+  const found = await run('releases', 'Find published fixes', {}, { references: verified, helpers });
+  assert.deepEqual(found.map(({ event }) => [event.ticket_reference, event.other_fixes_pending]), [
+    ['TKT-261223-AAAA', true], ['TKT-261223-BBBB', true], ['TKT-261223-CCCC', false], ['TKT-261223-DDDD', false],
+  ]);
 });
 
 test('it reads every page, and a release with no ticket fixes says nothing', async () => {
   const others = Array.from({ length: 100 }, () => mr('t3/something', '6'));
-  const paged = gitlab({ tags, merged: [...others, mr('openbot/tkt-261223-1mzb', '1')], history: { [sha('c')]: [sha('1')] } });
+  const paged = gitlab({ tags, mrs: [...others, mr('openbot/tkt-261223-1mzb', '1')], history: { [sha('c')]: [sha('1')] } });
   const found = await run('releases', 'Find published fixes', {}, { references: verified, helpers: paged.helpers });
   assert.equal(found.length, 1);
   assert.equal(paged.requests.filter((path) => path === 'merge_requests').length, 2);
-  const none = gitlab({ tags, merged: others.slice(0, 3), history: {} });
+  const none = gitlab({ tags, mrs: others.slice(0, 3), history: {} });
   assert.deepEqual(await run('releases', 'Find published fixes', {}, { references: verified, helpers: none.helpers }), []);
   assert.equal(none.requests.filter((path) => path.endsWith('merge_base')).length, 0);
 });
 
 test('a release without its tag fails, so the node tries again', async () => {
-  const { helpers } = gitlab({ tags: [tag('v3.1.9', 'b')], merged: [], history: {} });
+  const { helpers } = gitlab({ tags: [tag('v3.1.9', 'b')], mrs: [], history: {} });
   await assert.rejects(run('releases', 'Find published fixes', {}, { references: verified, helpers }), /was not found/);
 });
 
@@ -148,6 +211,9 @@ test('the delivery signs the OpenBot format', async () => {
 });
 
 test('the delivery takes only the events that nobody else repeats', async () => {
+  for (const event_type of ['ticket.fix.merged', 'ticket.fix.published']) {
+    assert.equal((await run('delivery', 'Sign event', { event: { ...event, event_type } })).length, 1);
+  }
   for (const change of [{ event_type: 'abilio.ticket.created' }, { event_id: 'with space' }, { event_id: undefined }]) {
     await assert.rejects(run('delivery', 'Sign event', { event: { ...event, ...change } }), /not one of those/);
   }
@@ -181,8 +247,10 @@ test('no workflow keeps executions, and the release workflow answers GitLab befo
     assert.equal(settings.saveDataSuccessExecution, 'none');
   }
   const { connections } = workflows.releases;
-  assert.equal(connections['New stable version?'].main[0][0].node, 'Accept');
-  assert.equal(connections.Accept.main[0][0].node, 'Wait 30 minutes');
+  assert.equal(connections['Fix or stable version?'].main[0][0].node, 'Accept');
+  assert.equal(connections.Accept.main[0][0].node, 'Merged fix?');
+  // A merged fix is told at once. A version waits until it is running.
+  assert.deepEqual(connections['Merged fix?'].main.map(([next]) => next.node), ['Tell the Triagelio', 'Wait 30 minutes']);
   assert.equal(node('releases', 'Tell the Triagelio').parameters.workflowId.value, workflows.delivery.id);
   assert.equal(node('releases', 'Tell the Triagelio').parameters.options.waitForSubWorkflow, false);
 });

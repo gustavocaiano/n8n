@@ -64,7 +64,7 @@ const delivery = workflow('delivery', 'Triagelio event delivery (retries for a d
   edge('Wait 10 minutes', 'Sign event');
 });
 
-const releases = workflow('releases', 'GitLab release → fixed tickets → Triagelio', ({ add, edge, js }) => {
+const releases = workflow('releases', 'GitLab merge or release → fixed tickets → Triagelio', ({ add, edge, js }) => {
   const respond = (label, status, body, position) => add(label, 'respondToWebhook', 1.5, {
     respondWith: 'json',
     responseBody: body,
@@ -77,37 +77,42 @@ const releases = workflow('releases', 'GitLab release → fixed tickets → Tria
     responseMode: 'responseNode',
     options: {},
   }, [0, 0], { webhookId: 'triagelio-releases-webhook' });
-  js('Verify release', 'release-receive.js', [220, 0]);
-  add('New stable version?', 'if', 2.2, {
+  const decide = (label, condition, position) => add(label, 'if', 2.2, {
     conditions: {
       options: { caseSensitive: true, leftValue: '', typeValidation: 'strict' },
       conditions: [{
         id: 'continue',
-        leftValue: '={{ $json.status === undefined }}',
+        leftValue: condition,
         rightValue: '',
         operator: { type: 'boolean', operation: 'true', singleValue: true },
       }],
       combinator: 'and',
     },
     options: {},
-  }, [440, 0]);
+  }, position);
+  js('Verify event', 'release-receive.js', [220, 0]);
+  decide('Fix or stable version?', '={{ $json.status === undefined }}', [440, 0]);
   respond('Accept', 202, '={{ JSON.stringify({ status: "accepted" }) }}', [660, 0]);
   respond('Refuse or ignore', '={{ $json.status }}', '={{ JSON.stringify({ status: $json.result }) }}', [660, 220]);
+  // A merged fix has its event ready. A version still needs to be searched for fixes.
+  decide('Merged fix?', '={{ $json.event !== undefined }}', [880, 0]);
   // The Abílio server looks for new images every 5 minutes: by then the version is running.
-  add('Wait 30 minutes', 'wait', 1.1, { amount: 30, unit: 'minutes' }, [880, 0],
+  add('Wait 30 minutes', 'wait', 1.1, { amount: 30, unit: 'minutes' }, [1100, 220],
     { webhookId: 'triagelio-releases-wait' });
-  add('Find published fixes', 'code', 2, { jsCode: code('release-fixes.js') }, [1100, 0],
+  add('Find published fixes', 'code', 2, { jsCode: code('release-fixes.js') }, [1320, 220],
     { retryOnFail: true, maxTries: 5, waitBetweenTries: 5000 });
   add('Tell the Triagelio', 'executeWorkflow', 1.2, {
     workflowId: { __rl: true, mode: 'id', value: ids.delivery },
     mode: 'each',
     options: { waitForSubWorkflow: false },
-  }, [1320, 0]);
-  edge('Webhook', 'Verify release');
-  edge('Verify release', 'New stable version?');
-  edge('New stable version?', 'Accept');
-  edge('New stable version?', 'Refuse or ignore', 1);
-  edge('Accept', 'Wait 30 minutes');
+  }, [1540, 0]);
+  edge('Webhook', 'Verify event');
+  edge('Verify event', 'Fix or stable version?');
+  edge('Fix or stable version?', 'Accept');
+  edge('Fix or stable version?', 'Refuse or ignore', 1);
+  edge('Accept', 'Merged fix?');
+  edge('Merged fix?', 'Tell the Triagelio');
+  edge('Merged fix?', 'Wait 30 minutes', 1);
   edge('Wait 30 minutes', 'Find published fixes');
   edge('Find published fixes', 'Tell the Triagelio');
 });

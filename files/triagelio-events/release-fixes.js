@@ -1,6 +1,6 @@
 // Which of the agents' fixes came out for the first time in this version: the merge commit is in
 // this tag and not in the stable version before it. One item, with one event, for each ticket.
-const { project, app, version } = $('Verify release').first().json;
+const { project, app, version } = $('Verify event').first().json;
 const eventType = 'ticket.fix.published';
 const commit = /^[0-9a-f]{40}$/;
 // The specialists open their threads in openbot/<reference>. A second attempt can add a suffix.
@@ -29,20 +29,25 @@ const contains = async (tag, sha) =>
   tag.sha === sha || (await get(`/repository/merge_base?refs[]=${sha}&refs[]=${tag.sha}`)).id === sha;
 
 const since = new Date(Date.now() - 90 * 24 * 60 * 60 * 1000).toISOString();
-const references = new Set();
+const published = new Set();
+// Tickets with another fix that is not in this version: still open, or merged after it.
+const pending = new Set();
 for (let page = 1; page <= maxPages; page += 1) {
-  const merged = await get('/merge_requests?state=merged&order_by=updated_at&sort=desc&per_page=100' +
+  const mrs = await get('/merge_requests?state=all&order_by=updated_at&sort=desc&per_page=100' +
     `&updated_after=${since}&page=${page}`);
-  for (const mr of merged) {
+  for (const mr of mrs) {
     const reference = branch.exec(mr.source_branch)?.[1].toUpperCase();
+    if (!reference || mr.state === 'closed') continue;
     const sha = mr.merge_commit_sha ?? mr.squash_commit_sha;
-    if (!reference || references.has(reference) || !commit.test(sha ?? '')) continue;
-    if (await contains(released, sha) && !(previous && await contains(previous, sha))) references.add(reference);
+    if (mr.state !== 'merged') pending.add(reference);
+    else if (!commit.test(sha ?? '')) continue;
+    else if (!await contains(released, sha)) pending.add(reference);
+    else if (!(previous && await contains(previous, sha))) published.add(reference);
   }
-  if (merged.length < 100) break;
+  if (mrs.length < 100) break;
 }
 
-return [...references].map((reference) => ({
+return [...published].map((reference) => ({
   json: {
     event: {
       event_type: eventType,
@@ -50,6 +55,7 @@ return [...references].map((reference) => ({
       ticket_reference: reference,
       app,
       confirmed_version: version,
+      other_fixes_pending: pending.has(reference),
     },
   },
 }));
