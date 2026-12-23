@@ -31,7 +31,8 @@ function usable(path, line) {
   return SAFE_PATH.test(path) && frame.length <= MAX_FRAME && Number.isSafeInteger(Number(line)) ? { path, frame } : null;
 }
 
-// A signature computed elsewhere (Citty, same rule): only what logSignatures could have produced.
+// Shape of a signature computed by Citty with the same rule. The hash is not recomputed: the
+// sender picks class and path anyway, and a triage hint must not cost the user the whole report.
 export function validSignature(value) {
   const { sig, cls, frame, count } = value ?? {};
   if (typeof sig !== 'string' || !/^[0-9a-f]{12}$/.test(sig) || typeof cls !== 'string' || className(cls) !== cls ||

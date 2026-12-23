@@ -109,7 +109,8 @@ Em vez disso junta `payload.diagnostic`:
 - `application/json` sem anexo; `multipart/form-data` com **payload** e **attachment** se o houver.
 - Só com `schema_version: 2` e `type: bug`, e nunca com `payload.logs` ou a parte **logs**.
   `bytes` 1–2097152; `expires_at` em UTC, exatamente `AAAA-MM-DDTHH:MM:SSZ` (sem frações nem
-  `+00:00`); 0–3 assinaturas, só com o que `adapter/signature.mjs` poderia produzir. Qualquer
+  `+00:00`); 0–3 assinaturas com a classe e o caminho no formato de `adapter/signature.mjs`
+  (o `sig` não é recalculado). Campos desconhecidos são ignorados; qualquer outro
   desvio → 422 `invalid_diagnostic`, antes de contactar o Plane.
 - **Aqui não fica nenhum ficheiro nem link de utilização única.** A nota do ticket diz o tamanho,
   até quando o Citty guarda os logs, as assinaturas e o link
