@@ -253,7 +253,7 @@ Reducer
 | `reopens` | Reopen (Done → In Progress) |
 | Bare `DEV-15` (no keyword) | Mention (comment + In Progress from Todo/Backlog) |
 
-Issue key regex (case-sensitive): `DEV-15`, `ADM-3` — must be uppercase prefix, hyphen, number. Mixed-case like `dev-15` is intentionally rejected.
+Issue key (case-sensitive): `DEV-15`. Only the DEV project counts, because the bridge only knows its states. The reducers drop every other key, so texts like `GPT-6`, `UTF-8` or `VRTX-12` never reach Plane: one failed lookup would stop the whole batch and lose the real reference. Mixed-case like `dev-15` is intentionally rejected.
 
 **Markdown-link-aware parsing.** After the GitLab linkback node edits an MR description to replace `DEV-15` with `[DEV-15](https://plane.nforensic.site/...)`, subsequent `update` webhooks deliver the linked form. The regexes recognize both:
 - `closes DEV-15` and `closes [DEV-15](url)` → close action
