@@ -1,0 +1,164 @@
+{
+  "id": "TriagelioDeliveryV1",
+  "name": "Triagelio event delivery (retries for a day)",
+  "nodes": [
+    {
+      "id": "triagelio-delivery-when-called",
+      "name": "When called",
+      "type": "n8n-nodes-base.executeWorkflowTrigger",
+      "typeVersion": 1.1,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "inputSource": "passthrough"
+      }
+    },
+    {
+      "id": "triagelio-delivery-sign-event",
+      "name": "Sign event",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        220,
+        0
+      ],
+      "parameters": {
+        "jsCode": "// Signs one event for the Triagelio routine on OpenBot. It runs again before each attempt,\n// because OpenBot refuses a timestamp more than 5 minutes old.\nconst { createHmac } = require('crypto');\nconst { event, attempt = 1 } = $input.first().json;\n// Only events that no sender delivers again. Abílio and Plane repeat their own.\nconst allowed = ['ticket.fix.published', 'vortex.request.created'];\n\nif (!allowed.includes(event?.event_type) || typeof event.event_id !== 'string' ||\n    !/^[A-Za-z0-9][A-Za-z0-9._:-]{0,255}$/.test(event.event_id)) {\n  throw new Error('This event is not one of those that go to the Triagelio from here.');\n}\nconst url = $env.TRIAGELIO_WEBHOOK_URL;\nconst secret = $env.TRIAGELIO_WEBHOOK_SECRET;\nif (!/^https:\\/\\/[a-z0-9.-]+(?::[0-9]{1,5})?\\/[A-Za-z0-9._~\\/-]+$/i.test(url ?? '') ||\n    !/^whsec_[A-Za-z0-9+\\/=_-]{32,}$/.test(secret ?? '')) {\n  throw new Error('TRIAGELIO_WEBHOOK_URL or TRIAGELIO_WEBHOOK_SECRET is missing or invalid.');\n}\n\n// The OpenBot relay sees the event, so it carries only references, never a requester's text.\nconst body = JSON.stringify({ type: event.event_type, data: event });\nconst timestamp = String(Math.floor(Date.now() / 1000));\nconst signature = createHmac('sha256', secret).update(`${timestamp}.${event.event_id}.${body}`, 'utf8').digest('hex');\n\nreturn [{\n  json: {\n    event,\n    attempt,\n    url,\n    body,\n    // The event ID is the delivery ID: OpenBot starts nothing for a repeat during 7 days.\n    headers: {\n      'X-OpenBot-Timestamp': timestamp,\n      'X-OpenBot-Delivery-Id': event.event_id,\n      'X-OpenBot-Signature': `sha256=${signature}`,\n    },\n  },\n}];\n"
+      }
+    },
+    {
+      "id": "triagelio-delivery-deliver-to-triagelio",
+      "name": "Deliver to Triagelio",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        440,
+        0
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $json.url }}",
+        "sendHeaders": true,
+        "specifyHeaders": "json",
+        "jsonHeaders": "={{ JSON.stringify($json.headers) }}",
+        "sendBody": true,
+        "contentType": "raw",
+        "rawContentType": "application/json",
+        "body": "={{ $json.body }}",
+        "options": {
+          "timeout": 10000,
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true,
+              "responseFormat": "autodetect"
+            }
+          }
+        }
+      },
+      "retryOnFail": false,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "triagelio-delivery-read-answer",
+      "name": "Read answer",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        660,
+        0
+      ],
+      "parameters": {
+        "jsCode": "// 202: OpenBot saved the event. 200: it already had it. Anything else, such as a server that is\n// off (503) or a secret that changed (401), is tried again every 10 minutes for a day.\nconst maxAttempts = 144;\nconst { statusCode } = $input.first().json;\nif (statusCode === 200 || statusCode === 202) return [];\n\nconst { event, attempt } = $('Sign event').first().json;\n// Two lines in the n8n journal at most: the first failure and the end. Never the URL or the body.\nif (attempt === 1 || attempt >= maxAttempts) {\n  console.log(JSON.stringify({\n    event: attempt >= maxAttempts ? 'triagelio_delivery_failed' : 'triagelio_delivery_delayed',\n    event_id: event.event_id,\n    http_status: statusCode ?? null,\n  }));\n}\nreturn attempt >= maxAttempts ? [] : [{ json: { event, attempt: attempt + 1 } }];\n"
+      }
+    },
+    {
+      "id": "triagelio-delivery-wait-10-minutes",
+      "name": "Wait 10 minutes",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [
+        880,
+        0
+      ],
+      "parameters": {
+        "amount": 10,
+        "unit": "minutes"
+      },
+      "webhookId": "triagelio-delivery-wait"
+    }
+  ],
+  "connections": {
+    "When called": {
+      "main": [
+        [
+          {
+            "node": "Sign event",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Sign event": {
+      "main": [
+        [
+          {
+            "node": "Deliver to Triagelio",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Deliver to Triagelio": {
+      "main": [
+        [
+          {
+            "node": "Read answer",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read answer": {
+      "main": [
+        [
+          {
+            "node": "Wait 10 minutes",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Wait 10 minutes": {
+      "main": [
+        [
+          {
+            "node": "Sign event",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "callerPolicy": "workflowsFromSameOwner",
+    "saveDataErrorExecution": "none",
+    "saveDataSuccessExecution": "none",
+    "saveManualExecutions": false,
+    "saveExecutionProgress": false
+  }
+}

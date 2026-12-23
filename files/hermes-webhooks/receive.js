@@ -10,7 +10,10 @@ const ticketReference = /^TKT-[A-Z0-9][A-Z0-9-]{0,59}$/;
 // Abílio message IDs are positive decimals without leading zeros.
 const messageId = /^[1-9][0-9]{0,18}$/;
 const commentCreated = 'workitem.comment.created';
-const closeCommand = /^@hermes fecha no Abílio(?: — disponível na (v?[0-9]{1,4}(?:\.[0-9]{1,4}){0,2}))?$/u;
+// Both names work: the Triagelio took over the commands of the Hermes.
+const closeCommand = /^@(?:hermes|triagelio) fecha no Abílio(?: — disponível na (?<version>v?[0-9]{1,4}(?:\.[0-9]{1,4}){0,2}))?$/u;
+// One paragraph that a specialist writes, for the Triagelio to ask the requester.
+const questionCommand = /^@triagelio pergunta ao requerente: (?<question>\S.{3,498}\S)$/u;
 
 // @plane-only
 function receiveStateTransition(event) {
@@ -131,8 +134,9 @@ async function receive() {
       integrationMarker(comment.external_source) || integrationMarker(comment.external_id)) {
     return ignored;
   }
-  const match = typeof comment.comment_stripped === 'string' && closeCommand.exec(comment.comment_stripped);
-  if (!match || match[0] !== comment.comment_stripped) return ignored;
+  const text = comment.comment_stripped;
+  const command = typeof text === 'string' && (closeCommand.exec(text) ?? questionCommand.exec(text));
+  if (!command) return ignored;
 
   const projectId = $env.HERMES_BRIDGE_PLANE_PROJECT_ID;
   const operators = ($env.HERMES_BRIDGE_PLANE_OPERATOR_IDS ?? '').split(',').map((id) => id.trim());
@@ -154,7 +158,8 @@ async function receive() {
     workspaceId: event.workspace_id,
     commentId: comment.id,
     actorId: comment.actor_id,
-    confirmedVersion: match[1],
+    confirmedVersion: command.groups.version,
+    question: command.groups.question,
   };
 }
 

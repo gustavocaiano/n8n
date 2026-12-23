@@ -95,6 +95,9 @@ const triage = [
     options: triageResponse('autodetect') }, 2820, 440,
   { retryOnFail: true, maxTries: 3, waitBetweenTries: 5000, onError: 'continueRegularOutput' }),
   triageCode('Record Triagelio delivery', 'triagelio-result.js', 3040),
+  // Vortex sends each request once. When OpenBot is off, another workflow repeats the event for a day.
+  node('Keep trying for a day', 'executeWorkflow', 1.2, { mode: 'each', options: { waitForSubWorkflow: false },
+    workflowId: { __rl: true, mode: 'id', value: 'TriagelioDeliveryV1' } }, 3260, 440, isolated),
 ];
 const nodes = [note, webhook, config,
   node('Normalize request', 'code', 2, { mode: 'runOnceForAllItems', jsCode: code('normalize.js') }, 440),
@@ -131,6 +134,7 @@ edge('Build Telegram message', 'Telegram');
 edge('Respond to Vortex', 'Build Triagelio event'); edge('V2 response?', 'Build Triagelio event', 1);
 edge('Build Triagelio event', 'Read Vortex work item'); edge('Read Vortex work item', 'Sign Triagelio event');
 edge('Sign Triagelio event', 'Deliver to Triagelio'); edge('Deliver to Triagelio', 'Record Triagelio delivery');
+edge('Record Triagelio delivery', 'Keep trying for a day');
 const candidate = { name: current.name, nodes, connections,
   settings: { executionOrder: 'v1', saveDataSuccessExecution: 'none', saveDataErrorExecution: 'none', saveManualExecutions: false, saveExecutionProgress: false },
   meta: { templateCredsSetupCompleted: false } };

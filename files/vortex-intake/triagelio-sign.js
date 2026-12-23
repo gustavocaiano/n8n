@@ -14,8 +14,8 @@ try {
   // The work item UUID tells the operator which intake got no event; it is not personal data.
   const workItem = { plane_work_item_id: candidate.workItemId };
   if (error || statusCode !== 200 || !issue) {
-    const status = Number.isInteger(error?.statusCode) ? error.statusCode : statusCode;
-    return fail('plane_unavailable', { ...workItem, http_status: Number.isInteger(status) ? status : null });
+    const status = [error?.status, error?.statusCode, statusCode].find(Number.isInteger) ?? null;
+    return fail('plane_unavailable', { ...workItem, http_status: status });
   }
   const project = issue.project;
   const identifier = project?.identifier;

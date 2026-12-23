@@ -1,0 +1,256 @@
+{
+  "id": "TriagelioReleasesV1",
+  "name": "GitLab release → fixed tickets → Triagelio",
+  "nodes": [
+    {
+      "id": "triagelio-releases-webhook",
+      "name": "Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "tickets/gitlab-release",
+        "authentication": "none",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "webhookId": "triagelio-releases-webhook"
+    },
+    {
+      "id": "triagelio-releases-verify-release",
+      "name": "Verify release",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        220,
+        0
+      ],
+      "parameters": {
+        "jsCode": "// GitLab calls this when a release is created in the Abílio or the Vortex project.\n// Only the project and the tag go on: the release notes never leave this node.\nconst { createHash, timingSafeEqual } = require('crypto');\nconst reply = (status, result) => ({ status, result });\n// GitLab project → the name of the application in the event.\nconst apps = { 'novaforensic/abilio': 'Abílio', 'novaforensic/vortex': 'Vortex' };\nconst stable = /^v[0-9]{1,4}\\.[0-9]{1,4}\\.[0-9]{1,6}$/;\nconst digest = (value) => createHash('sha256').update(value, 'utf8').digest();\n\nfunction receive() {\n  const { headers, body } = $input.first().json;\n  // The same secret as the GitLab ↔ Plane bridge: one secret for every GitLab webhook.\n  const secret = $env.WEBHOOK_SECRET;\n  if (!secret || !$env.GITLAB_API_TOKEN) return reply(503, 'unconfigured');\n  const token = headers?.['x-gitlab-token'];\n  if (typeof token !== 'string' || !timingSafeEqual(digest(token), digest(secret))) return reply(401, 'invalid_token');\n  if (String($env.TRIAGE_DESTINATION ?? '').trim().toLowerCase() !== 'triagelio') return reply(200, 'ignored');\n\n  const project = body?.project?.path_with_namespace;\n  if (body?.object_kind !== 'release' || body.action !== 'create' || typeof project !== 'string' ||\n      !Object.hasOwn(apps, project) || typeof body.tag !== 'string' || !stable.test(body.tag)) {\n    return reply(200, 'ignored');\n  }\n  return { project, app: apps[project], version: body.tag };\n}\n\nreturn [{ json: receive() }];\n"
+      }
+    },
+    {
+      "id": "triagelio-releases-new-stable-version-",
+      "name": "New stable version?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        440,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "continue",
+              "leftValue": "={{ $json.status === undefined }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "triagelio-releases-accept",
+      "name": "Accept",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.5,
+      "position": [
+        660,
+        0
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ status: \"accepted\" }) }}",
+        "options": {
+          "responseCode": 202,
+          "responseHeaders": {
+            "entries": [
+              {
+                "name": "Cache-Control",
+                "value": "no-store"
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": "triagelio-releases-refuse-or-ignore",
+      "name": "Refuse or ignore",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.5,
+      "position": [
+        660,
+        220
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ status: $json.result }) }}",
+        "options": {
+          "responseCode": "={{ $json.status }}",
+          "responseHeaders": {
+            "entries": [
+              {
+                "name": "Cache-Control",
+                "value": "no-store"
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": "triagelio-releases-wait-30-minutes",
+      "name": "Wait 30 minutes",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [
+        880,
+        0
+      ],
+      "parameters": {
+        "amount": 30,
+        "unit": "minutes"
+      },
+      "webhookId": "triagelio-releases-wait"
+    },
+    {
+      "id": "triagelio-releases-find-published-fixes",
+      "name": "Find published fixes",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1100,
+        0
+      ],
+      "parameters": {
+        "jsCode": "// Which of the agents' fixes came out for the first time in this version: the merge commit is in\n// this tag and not in the stable version before it. One item, with one event, for each ticket.\nconst { project, app, version } = $('Verify release').first().json;\nconst eventType = 'ticket.fix.published';\nconst commit = /^[0-9a-f]{40}$/;\n// The specialists open their threads in openbot/<reference>. A second attempt can add a suffix.\nconst branch = /^openbot\\/(tkt-[0-9]{6}-[a-z0-9]{4}|vrtx-[1-9][0-9]*)(?:-[a-z0-9-]+)?$/;\nconst maxPages = 10;\n\nconst get = (path) => this.helpers.httpRequest({\n  method: 'GET',\n  url: `https://gitlab.pdmfc.com/api/v4/projects/${encodeURIComponent(project)}${path}`,\n  headers: { 'PRIVATE-TOKEN': $env.GITLAB_API_TOKEN },\n  json: true,\n  timeout: 15000,\n});\nconst numbers = (name) => /^v([0-9]+)\\.([0-9]+)\\.([0-9]+)$/.exec(name)?.slice(1).map(Number);\nconst byVersion = (a, b) => a.parts[0] - b.parts[0] || a.parts[1] - b.parts[1] || a.parts[2] - b.parts[2];\n\nconst tags = (await get('/repository/tags?search=%5Ev&order_by=version&sort=desc&per_page=100'))\n  .map((tag) => ({ name: tag.name, parts: numbers(tag.name), sha: tag.commit?.id }))\n  .filter((tag) => tag.parts && commit.test(tag.sha))\n  .sort(byVersion);\nconst index = tags.findIndex((tag) => tag.name === version);\nif (index < 0) throw new Error(`Tag ${version} of ${project} was not found.`);\nconst released = tags[index];\nconst previous = tags[index - 1];\nconst contains = async (tag, sha) =>\n  tag.sha === sha || (await get(`/repository/merge_base?refs[]=${sha}&refs[]=${tag.sha}`)).id === sha;\n\nconst since = new Date(Date.now() - 90 * 24 * 60 * 60 * 1000).toISOString();\nconst references = new Set();\nfor (let page = 1; page <= maxPages; page += 1) {\n  const merged = await get('/merge_requests?state=merged&order_by=updated_at&sort=desc&per_page=100' +\n    `&updated_after=${since}&page=${page}`);\n  for (const mr of merged) {\n    const reference = branch.exec(mr.source_branch)?.[1].toUpperCase();\n    const sha = mr.merge_commit_sha ?? mr.squash_commit_sha;\n    if (!reference || references.has(reference) || !commit.test(sha ?? '')) continue;\n    if (await contains(released, sha) && !(previous && await contains(previous, sha))) references.add(reference);\n  }\n  if (merged.length < 100) break;\n}\n\nreturn [...references].map((reference) => ({\n  json: {\n    event: {\n      event_type: eventType,\n      event_id: `${eventType}:${reference}:${version}`,\n      ticket_reference: reference,\n      app,\n      confirmed_version: version,\n    },\n  },\n}));\n"
+      },
+      "retryOnFail": true,
+      "maxTries": 5,
+      "waitBetweenTries": 5000
+    },
+    {
+      "id": "triagelio-releases-tell-the-triagelio",
+      "name": "Tell the Triagelio",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.2,
+      "position": [
+        1320,
+        0
+      ],
+      "parameters": {
+        "workflowId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "TriagelioDeliveryV1"
+        },
+        "mode": "each",
+        "options": {
+          "waitForSubWorkflow": false
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Webhook": {
+      "main": [
+        [
+          {
+            "node": "Verify release",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Verify release": {
+      "main": [
+        [
+          {
+            "node": "New stable version?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "New stable version?": {
+      "main": [
+        [
+          {
+            "node": "Accept",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Refuse or ignore",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Accept": {
+      "main": [
+        [
+          {
+            "node": "Wait 30 minutes",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Wait 30 minutes": {
+      "main": [
+        [
+          {
+            "node": "Find published fixes",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Find published fixes": {
+      "main": [
+        [
+          {
+            "node": "Tell the Triagelio",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "callerPolicy": "workflowsFromSameOwner",
+    "saveDataErrorExecution": "none",
+    "saveDataSuccessExecution": "none",
+    "saveManualExecutions": false,
+    "saveExecutionProgress": false
+  }
+}

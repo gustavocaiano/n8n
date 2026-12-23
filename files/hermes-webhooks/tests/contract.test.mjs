@@ -248,6 +248,31 @@ test('Plane resolves the canonical issue and preserves the same request ID acros
   const noVersion = await receive('plane', plain);
   const { confirmed_version, ...expected } = fixture.plane.expected;
   verifyDelivery(await readIssue(noVersion, { ...fixture.plane.issue, name: `Ticket #${expected.ticket_reference}` }), expected);
+
+  plain.data.comment.comment_stripped = '@triagelio fecha no Abílio — disponível na v1.2.3';
+  verifyDelivery(await readIssue(await receive('plane', plain)), fixture.plane.expected);
+});
+
+test('a specialist asks the requester through the Triagelio, with one paragraph and the ticket reference', async () => {
+  const ask = (question) => {
+    const event = structuredClone(fixture.plane.event);
+    event.data.comment.comment_stripped = `@triagelio pergunta ao requerente: ${question}`;
+    return receive('plane', event);
+  };
+  const question = 'O erro aparece antes ou depois de gravares? — indica o ecrã, por favor.';
+  const candidate = await ask(question);
+  assert.deepEqual(await readComment(candidate), { issueUrl: candidate.issueUrl });
+  const { ticket_reference, plane_issue_id } = fixture.plane.expected;
+  const type = 'plane.abilio.question_requested';
+  verifyOpenBot(await readIssue(candidate, undefined, 200, { env: triagelio }), {
+    event_type: type, event_id: `${type}:${fixture.plane.comment.id}`, ticket_reference, plane_issue_id, question,
+  });
+  assert.deepEqual(await readIssue(candidate), { ...ignored, reason: 'destination_unsupported' });
+
+  assert.equal((await ask('é'.repeat(500))).question.length, 500);
+  for (const refused of ['', '   ', 'sim?', ' começa por um espaço', 'acaba num espaço ', 'duas\nlinhas', 'é'.repeat(501)]) {
+    assert.deepEqual(await ask(refused), ignored, JSON.stringify(refused));
+  }
 });
 
 test('Plane ignores legacy, comment updates, other projects, other actors and non-command comments', async () => {
@@ -270,6 +295,9 @@ test('Plane ignores legacy, comment updates, other projects, other actors and no
     { comment_stripped: '@hermes fecha no Abílio — disponível na v1.2.3 confirmar' },
     { comment_stripped: '@hermes fecha no Abílio — disponível na 12345' },
     { comment_stripped: '@hermes fecha no Abílio\n' },
+    { comment_stripped: '@triagelio fecha no Abílio já' },
+    { comment_stripped: '@hermes pergunta ao requerente: em que ecrã?' },
+    { comment_stripped: 'Diz ao @triagelio pergunta ao requerente: em que ecrã?' },
   ]) {
     const data = { ...event.data, comment: { ...event.data.comment, ...override } };
     assert.deepEqual(await receive('plane', { ...event, data }), ignored);
