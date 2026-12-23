@@ -1,4 +1,4 @@
-import { IntakeError, normalize, planeIssue, completed, logsNote } from './contract.mjs';
+import { IntakeError, normalize, planeIssue, completed, diagnosticNote, logsNote } from './contract.mjs';
 import { LogStore } from './logstore.mjs';
 import { logSignatures } from './signature.mjs';
 import { DAY_MS, linkUrl, newToken } from './links.mjs';
@@ -73,7 +73,7 @@ export class Intake {
       }
       this.save(input, state, 'issue_created');
     }
-    if (input.logs) await this.storeLogs(input, state, issue, signal);
+    if (input.logs || input.diagnostic) await this.storeLogs(input, state, issue, signal);
     for (const slot of SLOTS) {
       const file = input[slot.name];
       if (!file) continue;
@@ -141,8 +141,16 @@ export class Intake {
       state.issueSequence = await this.plane.issueSequence(state.issueId, signal);
       this.save(input, state);
     }
+    const ref = LogStore.fileName(this.config.projectIdentifier || 'VORTEX', state.issueSequence, input.requestId);
+    if (input.diagnostic) {
+      await this.plane.updateDescription(state.issueId, issue.description_html + diagnosticNote(input, this.config.cittyUrl), signal);
+      // A failed attempt from before Citty kept the logs may have left its copy here.
+      this.logStore?.remove(ref);
+      state.logs = { stage: 'noted', ref };
+      this.save(input, state);
+      return;
+    }
     if (state.logs.stage === 'pending') {
-      const ref = LogStore.fileName(this.config.projectIdentifier || 'VORTEX', state.issueSequence, input.requestId);
       this.logStore.store(ref, input.logs.bytes);
       state.logs = { stage: 'stored', ref };
       this.save(input, state);

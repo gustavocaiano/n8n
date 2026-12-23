@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { MAX_SIGNATURES, validSignature } from './signature.mjs';
 
 export const MAX_FILE_BYTES = 5_242_880;
 export const MAX_LOGS_BYTES = 2_097_152;
@@ -94,6 +95,22 @@ export function validateLogs(meta, file, type) {
     hours: meta.hours, truncated: meta.truncated };
 }
 
+// Citty keeps the logs part and sends this summary in its place. It never names the
+// link: old NUCs share the webhook token, so a URL in the request is not trusted.
+export function validateDiagnostic(value, payload, logsFile, type) {
+  if (value === undefined) return null;
+  const { hours, bytes, truncated, sha256, expires_at: expiresAt, signatures } = object(value) ? value : {};
+  const expires = typeof expiresAt === 'string' ? new Date(expiresAt) : new Date(NaN);
+  if (payload.schema_version !== 2 || type !== 'bug' || payload.logs !== undefined || logsFile ||
+      hours !== LOGS_HOURS || !Number.isInteger(bytes) || bytes < 1 || bytes > MAX_LOGS_BYTES || typeof truncated !== 'boolean' ||
+      typeof sha256 !== 'string' || !/^[0-9a-f]{64}$/.test(sha256) ||
+      Number.isNaN(expires.getTime()) || expires.toISOString().replace('.000Z', 'Z') !== expiresAt ||
+      !Array.isArray(signatures) || signatures.length > MAX_SIGNATURES || !signatures.every(validSignature)) {
+    throw new IntakeError(422, 'invalid_diagnostic');
+  }
+  return { hours, size: bytes, truncated, sha256, expiresAt, signatures };
+}
+
 export function normalize(payload, file = null, logsFile = null) {
   if (!object(payload)) throw new IntakeError(422, 'invalid_payload');
   const v2 = payload.schema_version !== undefined || payload.request_id !== undefined;
@@ -125,15 +142,18 @@ export function normalize(payload, file = null, logsFile = null) {
     website: '',
   };
   const attachment = validateFile(file);
+  const diagnostic = validateDiagnostic(payload.diagnostic, payload, logsFile, type);
   const logs = validateLogs(payload.logs, logsFile, type);
   // Match Vortex's retry identity: metadata/report time can change between attempts.
-  // The logs snapshot is frozen per draft by Vortex, so its bytes are identity too.
+  // The logs snapshot is frozen per draft by Vortex, so its bytes are identity too,
+  // whether they arrive here or stay in Citty: a retry may switch from one to the other.
+  const snapshot = logs ?? diagnostic;
   const identity = { type, title: data.title, description: data.description,
     attachment: attachment ? { name: attachment.name, sha256: attachment.sha256 } : null,
-    ...(logs ? { logs: { sha256: logs.sha256, truncated: logs.truncated } } : {}) };
+    ...(snapshot ? { logs: { sha256: snapshot.sha256, truncated: snapshot.truncated } } : {}) };
   const fingerprint = digest(JSON.stringify(identity));
   const key = v2 ? payload.request_id.toLowerCase() : `legacy-${digest(JSON.stringify(data))}`;
-  return { v2, requestId: v2 ? payload.request_id : null, key, fingerprint, data, attachment, logs };
+  return { v2, requestId: v2 ? payload.request_id : null, key, fingerprint, data, attachment, logs, diagnostic };
 }
 
 export function errorResponse(error, payload) {
@@ -149,9 +169,26 @@ export function errorResponse(error, payload) {
 export function completed(input, state) {
   const body = { status: 'completed', work_item_id: state.issueId,
     attachment_id: state.files?.attachment?.attachmentId ?? null,
-    logs_ref: input.logs ? state.logs?.ref ?? null : null };
+    logs_ref: input.logs || input.diagnostic ? state.logs?.ref ?? null : null };
   if (input.v2) Object.assign(body, { schema_version: 2, request_id: input.requestId });
   return { status: 200, body };
+}
+
+function signaturesNote(signatures) {
+  if (!signatures?.length) return '';
+  return '<p><strong>Assinatura técnica:</strong></p><ul>' + signatures.map((s) =>
+    `<li><code>sig:${escapeHtml(s.sig)}</code> <code>${escapeHtml(s.cls)}</code> em <code>${escapeHtml(s.frame)}</code>` +
+    `${s.count > 1 ? ` ×${escapeHtml(s.count)}` : ''}</li>`).join('') + '</ul>';
+}
+
+// Hermes looks for the words "enviou logs" and for the sig: marks: keep both.
+export function diagnosticNote({ key, diagnostic }, cittyUrl) {
+  const { hours, size, truncated, expiresAt, signatures } = diagnostic;
+  return `<p><strong>O utilizador enviou logs das últimas ${hours} horas.</strong><br>` +
+    `${size} bytes, truncado: ${truncated ? 'sim' : 'não'}; guardados no Citty até ${expiresAt.slice(0, 10)}.</p>` +
+    signaturesNote(signatures) +
+    `<p><a href="${escapeHtml(`${cittyUrl}/bug-reports/${key}`)}" rel="noopener noreferrer nofollow">Abrir no Citty</a>` +
+    ' — só abre a administradores do Citty, pela VPN.</p>';
 }
 
 // Logs never reach Plane: only this short note, appended once the file is stored.
@@ -161,11 +198,7 @@ export function logsNote(input, ref, link = null, signatures = []) {
   let note = `<p><strong>O utilizador enviou logs das últimas ${hours} horas.</strong><br>` +
     `${size} bytes, truncado: ${truncated ? 'sim' : 'não'}; ` +
     `guardados no n8n: <code>${ref.replace(/[^A-Za-z0-9._-]/g, '')}</code></p>`;
-  if (signatures?.length) {
-    note += '<p><strong>Assinatura técnica:</strong></p><ul>' + signatures.map((s) =>
-      `<li><code>sig:${escapeHtml(s.sig)}</code> <code>${escapeHtml(s.cls)}</code> em <code>${escapeHtml(s.frame)}</code>` +
-      `${s.count > 1 ? ` ×${escapeHtml(s.count)}` : ''}</li>`).join('') + '</ul>';
-  }
+  note += signaturesNote(signatures);
   if (link) {
     if (!/^https:\/\/[A-Za-z0-9.:/_-]+#t=[A-Za-z0-9_-]{43}$/.test(link.url)) throw new IntakeError(500, 'invalid_logs_link');
     const expires = new Date(link.expiresAt).toISOString().slice(0, 10);

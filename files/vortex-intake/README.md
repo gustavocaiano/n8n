@@ -92,6 +92,45 @@ A alteração preexistente `user.username` foi preservada na nova normalização
   - Limpeza no arranque e a cada hora. A nota no Plane fica; o ficheiro desaparece.
     Temporários de escritas interrompidas são removidos após 1 h.
 
+#### Logs guardados no Citty (`diagnostic`)
+
+O Citty pode ficar com a parte **logs** e enviar o relatório sem ela e sem `payload.logs`.
+Em vez disso junta `payload.diagnostic`:
+
+```json
+"diagnostic": {
+  "hours": 48, "bytes": 48213, "truncated": false,
+  "sha256": "<64 hex minúsculos, dos bytes exatos da parte>",
+  "expires_at": "2027-01-07T10:00:00Z",
+  "signatures": [{"sig": "0123456789ab", "cls": "App\\Foo", "frame": "app/Foo.php:12", "count": 3}]
+}
+```
+
+- `application/json` sem anexo; `multipart/form-data` com **payload** e **attachment** se o houver.
+- Só com `schema_version: 2` e `type: bug`, e nunca com `payload.logs` ou a parte **logs**.
+  `bytes` 1–2097152; `expires_at` em UTC, exatamente `AAAA-MM-DDTHH:MM:SSZ` (sem frações nem
+  `+00:00`); 0–3 assinaturas com a classe e o caminho no formato de `adapter/signature.mjs`
+  (o `sig` não é recalculado). Campos desconhecidos são ignorados; qualquer outro
+  desvio → 422 `invalid_diagnostic`, antes de contactar o Plane.
+- **Aqui não fica nenhum ficheiro nem link de utilização única.** A nota do ticket diz o tamanho,
+  até quando o Citty guarda os logs, as assinaturas e o link
+  `VORTEX_INTAKE_CITTY_URL` + `/bug-reports/<request_id em minúsculas>` (só abre a
+  administradores do Citty, pela VPN).
+- O link é sempre construído aqui. Um URL no pedido é ignorado: os NUCs antigos têm o mesmo
+  token do webhook e podiam pôr um link falso no ticket.
+- O `sha256` e o `truncated` contam para o fingerprint tal como os da parte **logs**. Um pedido
+  que falhou com **logs** pode ser repetido com `diagnostic`: continua o mesmo ticket e apaga a
+  cópia local que tenha ficado. Se a nota anterior já estava no ticket, fica essa nota e o seu ficheiro.
+- `logs_ref` mantém o nome habitual (`VORTEX-14_<uuid>.txt`), embora o ficheiro não exista: o
+  Telegram tira daí o número do ticket.
+- NUCs que enviam diretamente para aqui, e um Citty por atualizar, continuam a usar a parte **logs**.
+
+| O quê | Onde fica |
+| --- | --- |
+| Percurso e logs | Citty, cifrados, até `expires_at` |
+| Tamanho, data, assinaturas e link | Nota do ticket no Plane |
+| Etapa e hash do pedido | Ledger do adaptador |
+
 #### Links de utilização única
 
 Desligados por omissão (`VORTEX_INTAKE_LOGS_LINK_BASE` vazio). Quando ligados, cada
@@ -164,7 +203,7 @@ esse envelope: o Vortex deve tratá-los todos como falha e preservar o rascunho.
 | 409 | request_in_progress | Primeira tentativa ainda em curso; repetir depois |
 | 413 | attachment_too_large | Reduzir ficheiro |
 | 415 | unsupported_attachment, attachment_content_mismatch | Corrigir formato/MIME |
-| 422 | invalid_title, invalid_description, invalid_filename, empty_attachment | Corrigir entrada |
+| 422 | invalid_title, invalid_description, invalid_filename, empty_attachment, invalid_diagnostic | Corrigir entrada |
 | 429 | rate_limited | Novos pedidos: burst 5, reposição 5/h por nome de instância |
 | 502 | plane_unavailable, storage_unavailable | Repetir mesmo UUID e bytes |
 | 503 | issue_outcome_unknown, attachment_outcome_unknown | Reconciliação; ver abaixo |
@@ -215,7 +254,7 @@ worker, poller, aceitação em background ou dependência do histórico n8n.
   Upsert Plane não foi usado: a documentação avisa que dois upserts simultâneos
   podem criar duplicados.
 
-Orçamento: 20s no adaptador, 22s no HTTP Request n8n, 30s no Vortex v2 (JSON também).
+Orçamento: 20s no adaptador, 22s no HTTP Request n8n, 30s no Vortex v2 (JSON e `diagnostic` também).
 Com logs: 45s no adaptador, 50s no n8n, 60s no Vortex; NPM >=65s.
 O upload NUC→n8n consome parte dos30s; ligações lentas podem falhar e exigir retry.
 O Vortex conserva ficheiro e UUID até receber a confirmação. O registo SQLite
@@ -233,7 +272,7 @@ Cada intake **confirmado** (v2 `completed`, ou legacy concluído) gera uma mensa
   (privacidade), **uma falha do Telegram não deixa rasto**: validar com o teste abaixo.
 - **Conteúdo** (`notify.js`): tipo, instância, título, descrição (até 500 caracteres),
   utilizador, versão, URL da instância, se houve anexo/logs (só a indicação e o tamanho) e,
-  quando há logs, o número do ticket (vem de `logs_ref`). Nunca inclui logs, anexos nem emails.
+  quando há logs (aqui ou no Citty), o número do ticket (vem de `logs_ref`). Nunca inclui logs, anexos nem emails.
 - **HTML explícito:** o nó Telegram do n8n aplica Markdown quando não há `parse_mode`, e um
   `_`, `*` ou `[` desemparelhado no texto de um utilizador faria o Telegram recusar a
   mensagem inteira. Por isso envia `parse_mode: HTML` e escapa `& < >` em todo o texto do
@@ -427,7 +466,7 @@ Os ficheiros binários estão incluídos; executar testes não requer Pillow/Pyt
 
 Testes cobrem validação, limite exato, HTML, contrato real HTTP (loopback), pipeline
 Plane/storage com mocks, schema de resposta, crash/restart, resultado ambíguo,
-concorrência, replay, expiração e perda de confirmação; e links de logs (`tests/links.test.mjs`: scanners GET/HEAD, concorrência, interrupção, crash, expiry, replay, adulteração, headers/CSP, configuração); e a notificação Telegram (`tests/notify.test.mjs`: só após confirmação, chat id em falta, escape HTML, truncagem, ordem no grafo, sem segredos no JSON); e o aviso ao Triagelio (`tests/triagelio.test.mjs`: desligado por omissão, só após confirmação, leitura do Plane, assinatura OpenBot, replay, registo de falhas sem dados, grafo e retries, sem segredos no JSON). Estes testes são offline; a evidência de validação no LXC e na instância real
+concorrência, replay, expiração e perda de confirmação; e links de logs (`tests/links.test.mjs`: scanners GET/HEAD, concorrência, interrupção, crash, expiry, replay, adulteração, headers/CSP, configuração); e os logs guardados no Citty (`tests/diagnostic.test.mjs`: JSON e multipart por HTTP, resposta perdida, passagem de `logs` para `diagnostic`, pedidos inválidos, link falso); e a notificação Telegram (`tests/notify.test.mjs`: só após confirmação, chat id em falta, escape HTML, truncagem, ordem no grafo, sem segredos no JSON); e o aviso ao Triagelio (`tests/triagelio.test.mjs`: desligado por omissão, só após confirmação, leitura do Plane, assinatura OpenBot, replay, registo de falhas sem dados, grafo e retries, sem segredos no JSON). Estes testes são offline; a evidência de validação no LXC e na instância real
 fica separada em `deployment-status.md`.
 
 ## Fontes de compatibilidade

@@ -26,6 +26,8 @@ apenas as variáveis necessárias; não recebe os tokens dos outros workflows.
 reutilizado nas seguintes. A key `VORTEX_INTAKE_PLANE_API_KEY` existente é copiada
 sem a imprimir. Overrides de origins/labels/retenção em `adapter.env` são mantidos.
 Após rotação da key no ambiente n8n, repetir o instalador para atualizar a cópia.
+`VORTEX_INTAKE_CITTY_URL` (a origem do link «Abrir no Citty») é escrita pelo instalador
+com `https://citty.ai.nforensic.site`, sem passo manual; um valor já existente é mantido.
 
 ## Instalar e verificar
 
@@ -48,8 +50,8 @@ ss -ltnp '( sport = :8086 )'
 ```
 
 `--check` é só leitura. `--apply` faz backup do código/configuração anterior,
-drena o adaptador e copia os dados com o serviço parado se já existir; instala e
-reinicia apenas o adaptador. Nunca apaga a ledger nem reinicia/publica n8n.
+drena o adaptador e copia a ledger com o serviço parado se já existir (sem os logs
+recebidos); instala e reinicia apenas o adaptador. Nunca apaga a ledger nem reinicia/publica n8n.
 O healthcheck só comprova processo/configuração/SQLite, não entrega ao Plane.
 O instalador recusa um alias que aponte para outra máquina.
 
@@ -77,7 +79,41 @@ Antes da publicação:
    hash igual + nota no Plane. Repetir o mesmo UUID/bytes e confirmar os mesmos IDs.
 7. Comunicar a evidência à thread Vortex; só então integrar/distribuir o MR140.
 
+## Logs guardados no Citty: ordem de instalação
+
+1. **Primeiro este adaptador**, com os passos `--check` e `--apply` acima. Não precisa de
+   reiniciar o n8n nem de publicar o workflow. Enquanto o Citty não mudar, tudo segue como antes.
+2. **Depois o Citty** que envia `diagnostic`. Pela ordem contrária, o adaptador antigo ignora
+   esse campo e cria o ticket sem nota nem link.
+3. Quando der jeito, publicar o workflow deste repo: só acrescenta a linha «🧾 Logs 48 h» no
+   Telegram para estes pedidos. O resto funciona com o workflow já publicado.
+
+**Rollback:** primeiro o Citty, depois o adaptador (secção [Rollback](#rollback), ponto 3). Um
+pedido que tenha falhado a meio com `diagnostic` pode receber 409 no adaptador antigo.
+
+### Cópias antigas com logs
+
+Os `data.tgz` feitos por versões anteriores do instalador ainda têm lá dentro os logs
+recebidos até então. O instalador não lhes toca. Como root no LXC, ver quais são:
+
+```sh
+for f in /var/backups/vortex-intake-*/data.tgz; do
+  n=$(tar -tzf "$f" | grep -c '^vortex-intake/logs/.') || true
+  [ "$n" -eq 0 ] || echo "$n ficheiros de logs: $f"
+done
+```
+
+Apagar uma a uma, depois de a nova instalação estar saudável (o `data.tgz` novo já tem a
+ledger). Apaga só os dados dessa cópia; o código e a configuração ficam em `config-code.tgz`:
+
+```sh
+rm -i /var/backups/vortex-intake-<sufixo>/data.tgz
+```
+
 ## Ir buscar logs
+
+Só para tickets cuja nota diz «guardados no n8n». Os outros abrem-se no Citty, pelo link.
+
 
 Na shell do LXC, como root (não imprimir o conteúdo em conversas ou no Plane):
 

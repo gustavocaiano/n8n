@@ -33,10 +33,12 @@ try {
 
   const who = [userName, username && `(${username})`].filter(Boolean).join(' ');
   const by = [who && `Por: ${who}`, version && `Vortex ${version}`].filter(Boolean).join(' · ');
-  const bytes = payload.logs?.bytes;
+  // Citty keeps newer logs and sends their summary as `diagnostic` instead of the file.
+  const logs = request.hasLogs ? payload.logs : payload.diagnostic;
+  const bytes = logs?.bytes;
   const files = [
     request.hasAttachment && '📎 Anexo',
-    request.hasLogs && `🧾 Logs 48 h${Number.isInteger(bytes) && bytes > 0 ? `: ${bytes} bytes` : ''}${payload.logs?.truncated ? ' (truncados)' : ''}`,
+    logs && `🧾 Logs 48 h${Number.isInteger(bytes) && bytes > 0 ? `: ${bytes} bytes` : ''}${logs.truncated ? ' (truncados)' : ''}`,
   ].filter(Boolean).join(' · ');
   // The adapter only exposes the ticket number through logs_ref ("VORTEX-22_<uuid>.txt").
   const ticket = /^([A-Z][A-Z0-9]*-\d+)_/.exec(outcome.response?.logs_ref ?? '')?.[1];

@@ -1,4 +1,8 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { test } from 'node:test';
 import { parseEnv } from 'node:util';
 import { prepareEnvironment, environmentFile } from '../deploy-lxc/configure.mjs';
@@ -37,4 +41,24 @@ test('native listener defaults to loopback; Docker must explicitly select its pr
   assert.equal(configFromEnv(env).listenHost, '127.0.0.1');
   assert.equal(configFromEnv({ ...env, VORTEX_INTAKE_LISTEN_HOST: '0.0.0.0' }).listenHost, '0.0.0.0');
   assert.throws(() => configFromEnv({ ...env, VORTEX_INTAKE_LISTEN_HOST: 'public.example.com' }), /Invalid intake listen host/);
+});
+test('a reinstall configures the Citty console by itself; only an https origin is accepted', () => {
+  const { adapter: { VORTEX_INTAKE_CITTY_URL: _, ...before }, shared } = prepareEnvironment(source);
+  const { adapter } = prepareEnvironment(source, before, shared);
+  assert.equal(adapter.VORTEX_INTAKE_CITTY_URL, 'https://citty.ai.nforensic.site');
+  assert.equal(configFromEnv({ ...adapter, ...shared }).cittyUrl, 'https://citty.ai.nforensic.site');
+  for (const url of ['http://citty.example.com', 'https://citty.example.com/', 'https://citty.example.com/x', 'https://a:b@citty.example.com', 'citty']) {
+    assert.throws(() => configFromEnv({ ...adapter, ...shared, VORTEX_INTAKE_CITTY_URL: url }), undefined, url);
+  }
+});
+test('the installer backup keeps the ledger and leaves the received logs out', (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'vortex-backup-test-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  mkdirSync(join(root, 'vortex-intake/logs'), { recursive: true });
+  writeFileSync(join(root, 'vortex-intake/intake.sqlite'), 'ledger');
+  writeFileSync(join(root, 'vortex-intake/logs/VORTEX-14_x.txt'), 'private');
+  const command = readFileSync(new URL('../deploy-lxc/install.sh', import.meta.url), 'utf8').match(/^ *(tar .*data\.tgz.*)$/m)[1];
+  execFileSync('sh', ['-c', command.replace('/var/lib', root)], { env: { ...process.env, BACKUP: root } });
+  assert.deepEqual(execFileSync('tar', ['-tzf', join(root, 'data.tgz')], { encoding: 'utf8' }).trim().split('\n').sort(),
+    ['vortex-intake/', 'vortex-intake/intake.sqlite']);
 });

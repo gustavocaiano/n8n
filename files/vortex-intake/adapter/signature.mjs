@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto';
 // Deliberately free of log messages and user data, so a triage bot can match duplicates.
 // Pure, deterministic and never throws (any problem yields []).
 
-const MAX_SIGNATURES = 3;
+export const MAX_SIGNATURES = 3;
 const MAX_CLASS = 200;
 const MAX_FRAME = 300;
 const CLASS_NAME = /^[A-Za-z_][A-Za-z0-9_\\]*$/;
@@ -29,6 +29,16 @@ function relativePath(path) {
 function usable(path, line) {
   const frame = `${path}:${line}`;
   return SAFE_PATH.test(path) && frame.length <= MAX_FRAME && Number.isSafeInteger(Number(line)) ? { path, frame } : null;
+}
+
+// Shape of a signature computed by Citty with the same rule. The hash is not recomputed: the
+// sender picks class and path anyway, and a triage hint must not cost the user the whole report.
+export function validSignature(value) {
+  const { sig, cls, frame, count } = value ?? {};
+  if (typeof sig !== 'string' || !/^[0-9a-f]{12}$/.test(sig) || typeof cls !== 'string' || className(cls) !== cls ||
+      typeof frame !== 'string' || !Number.isSafeInteger(count) || count < 1) return false;
+  const [, path, line] = /^(.+):(\d+)$/.exec(frame) ?? [];
+  return path !== undefined && relativePath(path)?.path === path && usable(path, line) !== null;
 }
 
 function className(raw) {

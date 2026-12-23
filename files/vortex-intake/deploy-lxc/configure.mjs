@@ -13,6 +13,8 @@ const defaults = {
   VORTEX_INTAKE_FEATURE_LABEL: '977bd461-ae12-409c-a029-9bb4f3dc1af9',
   VORTEX_INTAKE_STORAGE_ORIGINS: '',
   VORTEX_INTAKE_PLANE_PROJECT_IDENTIFIER: 'VORTEX',
+  // Console where administrators open the logs Citty keeps.
+  VORTEX_INTAKE_CITTY_URL: 'https://citty.ai.nforensic.site',
   // Files WITHOUT a one-time link (stored before links, or with links disabled).
   VORTEX_INTAKE_LOGS_RETENTION_DAYS: '90',
   // One-time links: empty base = disabled (no public listener, notes as before).
