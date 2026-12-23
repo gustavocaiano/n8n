@@ -318,7 +318,8 @@ do OpenBot estão no [README dos eventos de tickets](../hermes-webhooks/README.m
 Com o destino vazio ou `hermes`, o workflow faz o mesmo que antes.
 
 - **Ordem:** `Respond to Vortex` → `Build Triagelio event` → `Read Vortex work item` →
-  `Sign Triagelio event` → `Deliver to Triagelio` → `Record Triagelio delivery`; no ramo legacy,
+  `Sign Triagelio event` → `Deliver to Triagelio` → `Record Triagelio delivery` →
+  `Keep trying for a day`, só em caso de falha; no ramo legacy,
   `V2 response?` (saída falsa) → `Build Triagelio event`. Como o Telegram, corre depois da
   resposta ao Vortex. Está por baixo do Telegram no canvas, por isso o n8n corre-o a seguir.
 - **Referência:** o adaptador responde só com o UUID do work item. `Read Vortex work item` lê-o
@@ -336,8 +337,9 @@ Com o destino vazio ou `hermes`, o workflow faz o mesmo que antes.
 - **Repetições:** a leitura do Plane faz até 2 tentativas, com 2 s de intervalo, e a entrega ao
   OpenBot até 3, com 5 s. Ao contrário das chamadas ao adaptador, repetir aqui é seguro: o
   OpenBot responde `200` a um `X-OpenBot-Delivery-Id` que já tem, durante 7 dias. Um replay do
-  Vortex dá o mesmo `event_id` e não arranca outra execução do Triagelio. Não há mais
-  tentativas depois destas: o pedido fica no Plane e a falha no journal.
+  Vortex dá o mesmo `event_id` e não arranca outra execução do Triagelio. Se as três falharem,
+  `Keep trying for a day` passa o evento, só com referências, ao workflow
+  [`TriagelioDeliveryV1`](../triagelio-events/README.md#entrega-que-insiste), que repete durante um dia.
 - **Falhas:** nunca afetam a resposta, o ticket nem o Telegram, porque todos os nós continuam
   em caso de erro. Como o workflow não guarda execuções, cada falha escreve uma linha JSON no
   journal do n8n, depois do prefixo `[Workflow "…"][Node "…"]`:
@@ -366,7 +368,7 @@ workflows escreve dados pessoais com `console.log`. Procure as falhas com
 
 Na janela de publicação, atualize o workflow existente `ILGYB3HmUcG5Fz4g` por operações nos nós,
 como no [Telegram](#configurar-fora-do-git). Não importe o JSON por cima: apagaria o chat id e a
-credencial do Telegram. Acrescente ao `Config` os três campos do Plane e os cinco nós do
+credencial do Telegram. Acrescente ao `Config` os três campos do Plane e os seis nós do
 Triagelio, com as ligações do JSON do repo. Com `TRIAGE_DESTINATION` vazio, a publicação não muda
 nada.
 

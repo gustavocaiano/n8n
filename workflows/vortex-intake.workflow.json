@@ -715,7 +715,7 @@
       ],
       "parameters": {
         "mode": "runOnceForAllItems",
-        "jsCode": "// n8n Code node: turn the work item read from Plane into the OpenBot event for the Triagelio.\n// The event carries only the type, the reference (VRTX-…) and IDs: the OpenBot relay sees it,\n// and the Triagelio reads the request itself through the Executor. Any problem logs one line\n// and returns no items; the response to Vortex already went out.\nconst eventType = 'vortex.request.created';\nconst fail = (reason, extra = {}) => {\n  console.log(JSON.stringify({ event: 'triagelio_delivery_failed', reason, ...extra }));\n  return [];\n};\ntry {\n  const { createHmac } = require('crypto');\n  const candidate = $('Build Triagelio event').first().json;\n  const { statusCode, body: issue, error } = $input.first()?.json ?? {};\n  // The work item UUID tells the operator which intake got no event; it is not personal data.\n  const workItem = { plane_work_item_id: candidate.workItemId };\n  if (error || statusCode !== 200 || !issue) {\n    const status = Number.isInteger(error?.statusCode) ? error.statusCode : statusCode;\n    return fail('plane_unavailable', { ...workItem, http_status: Number.isInteger(status) ? status : null });\n  }\n  const project = issue.project;\n  const identifier = project?.identifier;\n  if (issue.id !== candidate.workItemId || !Number.isSafeInteger(issue.sequence_id) || issue.sequence_id < 1 ||\n      project?.id !== $('Config').first().json.planeProject || typeof identifier !== 'string' ||\n      !/^[A-Z0-9]{1,12}$/.test(identifier)) {\n    return fail('plane_unexpected', workItem);\n  }\n\n  const reference = `${identifier}-${issue.sequence_id}`;\n  const event = {\n    event_type: eventType,\n    event_id: `${eventType}:${reference}`,\n    ticket_reference: reference,\n    plane_work_item_id: issue.id,\n    ...(candidate.requestId ? { request_id: candidate.requestId } : {}),\n  };\n  // OpenBot format. The event ID is the delivery ID, so a replayed intake gets 200 for 7 days.\n  const body = JSON.stringify({ type: eventType, data: event });\n  const timestamp = String(Math.floor(Date.now() / 1000));\n  const signature = createHmac('sha256', $env.TRIAGELIO_WEBHOOK_SECRET)\n    .update(`${timestamp}.${event.event_id}.${body}`, 'utf8').digest('hex');\n  return [{ json: {\n    url: $env.TRIAGELIO_WEBHOOK_URL,\n    body,\n    eventId: event.event_id,\n    headers: {\n      'X-OpenBot-Timestamp': timestamp,\n      'X-OpenBot-Delivery-Id': event.event_id,\n      'X-OpenBot-Signature': `sha256=${signature}`,\n    },\n  } }];\n} catch {\n  return fail('triagelio_event_failed');\n}\n"
+        "jsCode": "// n8n Code node: turn the work item read from Plane into the OpenBot event for the Triagelio.\n// The event carries only the type, the reference (VRTX-…) and IDs: the OpenBot relay sees it,\n// and the Triagelio reads the request itself through the Executor. Any problem logs one line\n// and returns no items; the response to Vortex already went out.\nconst eventType = 'vortex.request.created';\nconst fail = (reason, extra = {}) => {\n  console.log(JSON.stringify({ event: 'triagelio_delivery_failed', reason, ...extra }));\n  return [];\n};\ntry {\n  const { createHmac } = require('crypto');\n  const candidate = $('Build Triagelio event').first().json;\n  const { statusCode, body: issue, error } = $input.first()?.json ?? {};\n  // The work item UUID tells the operator which intake got no event; it is not personal data.\n  const workItem = { plane_work_item_id: candidate.workItemId };\n  if (error || statusCode !== 200 || !issue) {\n    const status = [error?.status, error?.statusCode, statusCode].find(Number.isInteger) ?? null;\n    return fail('plane_unavailable', { ...workItem, http_status: status });\n  }\n  const project = issue.project;\n  const identifier = project?.identifier;\n  if (issue.id !== candidate.workItemId || !Number.isSafeInteger(issue.sequence_id) || issue.sequence_id < 1 ||\n      project?.id !== $('Config').first().json.planeProject || typeof identifier !== 'string' ||\n      !/^[A-Z0-9]{1,12}$/.test(identifier)) {\n    return fail('plane_unexpected', workItem);\n  }\n\n  const reference = `${identifier}-${issue.sequence_id}`;\n  const event = {\n    event_type: eventType,\n    event_id: `${eventType}:${reference}`,\n    ticket_reference: reference,\n    plane_work_item_id: issue.id,\n    ...(candidate.requestId ? { request_id: candidate.requestId } : {}),\n  };\n  // OpenBot format. The event ID is the delivery ID, so a replayed intake gets 200 for 7 days.\n  const body = JSON.stringify({ type: eventType, data: event });\n  const timestamp = String(Math.floor(Date.now() / 1000));\n  const signature = createHmac('sha256', $env.TRIAGELIO_WEBHOOK_SECRET)\n    .update(`${timestamp}.${event.event_id}.${body}`, 'utf8').digest('hex');\n  return [{ json: {\n    url: $env.TRIAGELIO_WEBHOOK_URL,\n    body,\n    eventId: event.event_id,\n    headers: {\n      'X-OpenBot-Timestamp': timestamp,\n      'X-OpenBot-Delivery-Id': event.event_id,\n      'X-OpenBot-Signature': `sha256=${signature}`,\n    },\n  } }];\n} catch {\n  return fail('triagelio_event_failed');\n}\n"
       },
       "retryOnFail": false,
       "onError": "continueRegularOutput"
@@ -771,7 +771,30 @@
       ],
       "parameters": {
         "mode": "runOnceForAllItems",
-        "jsCode": "// n8n Code node: after the delivery and its retries, log a failure as one JSON line in the n8n\n// journal (needs CODE_ENABLE_STDOUT=true). Only the event ID and the HTTP status or error code are\n// logged: never the URL, the headers, the body or OpenBot's answer.\ntry {\n  const result = $input.first()?.json ?? {};\n  // OpenBot answers 202 when the host saves the event and 200 for a delivery ID it already has.\n  if (result.statusCode === 200 || result.statusCode === 202) return [];\n  const failure = result.error ?? {};\n  const status = [failure.statusCode, result.statusCode].find(Number.isInteger) ?? null;\n  const code = typeof failure.code === 'string' && /^[A-Z0-9_]{1,40}$/.test(failure.code) ? failure.code : undefined;\n  console.log(JSON.stringify({\n    event: 'triagelio_delivery_failed',\n    // 429, 503 and no answer: the host was busy or offline and the relay kept nothing.\n    reason: status === null || status === 429 || status === 503 ? 'triagelio_unavailable' : 'triagelio_rejected',\n    event_id: $('Sign Triagelio event').first()?.json?.eventId ?? null,\n    http_status: status,\n    ...(code ? { error_code: code } : {}),\n  }));\n} catch {\n  // Logging must never turn a confirmed intake into a failed execution.\n}\nreturn [];\n"
+        "jsCode": "// n8n Code node: after the delivery and its retries, log a failure as one JSON line in the n8n\n// journal (needs CODE_ENABLE_STDOUT=true) and hand the event to \"Keep trying for a day\". Only the\n// event ID and the HTTP status or error code are logged: never the URL, the headers, the body or\n// OpenBot's answer.\ntry {\n  const result = $input.first()?.json ?? {};\n  // OpenBot answers 202 when the host saves the event and 200 for a delivery ID it already has.\n  if (result.statusCode === 200 || result.statusCode === 202) return [];\n  const signed = $('Sign Triagelio event').first()?.json ?? {};\n  const failure = result.error ?? {};\n  // n8n 3 names the status of a failed request \"status\"; before it was \"statusCode\".\n  const status = [failure.status, failure.statusCode, result.statusCode].find(Number.isInteger) ?? null;\n  const code = typeof failure.code === 'string' && /^[A-Z0-9_]{1,40}$/.test(failure.code) ? failure.code : undefined;\n  console.log(JSON.stringify({\n    event: 'triagelio_delivery_failed',\n    // 429, 503 and no answer: the host was busy or offline and the relay kept nothing.\n    reason: status === null || status === 429 || status === 503 ? 'triagelio_unavailable' : 'triagelio_rejected',\n    event_id: signed.eventId ?? null,\n    http_status: status,\n    ...(code ? { error_code: code } : {}),\n  }));\n  return [{ json: { event: JSON.parse(signed.body).data } }];\n} catch {\n  // Logging must never turn a confirmed intake into a failed execution.\n}\nreturn [];\n"
+      },
+      "retryOnFail": false,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "vortex-intake-keep-trying-for-a-day",
+      "name": "Keep trying for a day",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.2,
+      "position": [
+        3260,
+        440
+      ],
+      "parameters": {
+        "mode": "each",
+        "options": {
+          "waitForSubWorkflow": false
+        },
+        "workflowId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "TriagelioDeliveryV1"
+        }
       },
       "retryOnFail": false,
       "onError": "continueRegularOutput"
@@ -1080,6 +1103,17 @@
         [
           {
             "node": "Record Triagelio delivery",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Record Triagelio delivery": {
+      "main": [
+        [
+          {
+            "node": "Keep trying for a day",
             "type": "main",
             "index": 0
           }

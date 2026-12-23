@@ -57,7 +57,7 @@ function sign(read, { candidate = build().items[0].json, environment = env } = {
 }
 function record(result) {
   return run('Record Triagelio delivery', { input: { json: result }, refs: {
-    'Sign Triagelio event': { json: { eventId: expected.event_id } },
+    'Sign Triagelio event': sign({ statusCode: 200, body: workItem }).items[0],
   } });
 }
 
@@ -153,6 +153,7 @@ test('the OpenBot event carries the VRTX reference and IDs, signed with the rout
 
 test('a failed or unexpected Plane read is logged and sends nothing', () => {
   for (const [read, http_status] of [
+    [{ error: { status: 404, message: '404 - not found' } }, 404],
     [{ error: { statusCode: 404, message: '404 - not found' } }, 404],
     [{ error: { code: 'ECONNABORTED' } }, null],
     [{ statusCode: 500, body: {} }, 500],
@@ -174,20 +175,21 @@ test('a failed or unexpected Plane read is logged and sends nothing', () => {
   }
 });
 
-test('a delivery that still fails after the retries is logged without URL, headers or bodies', () => {
+test('a delivery that still fails is logged without URL, headers or bodies, and its event goes on', () => {
   for (const statusCode of [200, 202]) assert.deepEqual(record({ statusCode, body: '' }), { items: [], logs: [] });
   const leak = { options: { url: env.TRIAGELIO_WEBHOOK_URL, headers: { 'x-openbot-signature': 'sha256=abc' }, data: 'body' },
     error: '{"error":"details"}', message: 'details' };
   for (const [result, line] of [
+    [{ error: { ...leak, status: 503, code: 'ERR_BAD_RESPONSE' } }, { reason: 'triagelio_unavailable', http_status: 503, error_code: 'ERR_BAD_RESPONSE' }],
     [{ error: { ...leak, statusCode: 503 } }, { reason: 'triagelio_unavailable', http_status: 503 }],
     [{ error: { ...leak, statusCode: 429 } }, { reason: 'triagelio_unavailable', http_status: 429 }],
     [{ error: { ...leak, code: 'ECONNABORTED' } }, { reason: 'triagelio_unavailable', http_status: null, error_code: 'ECONNABORTED' }],
-    [{ error: { ...leak, statusCode: 401 } }, { reason: 'triagelio_rejected', http_status: 401 }],
+    [{ error: { ...leak, status: 401 } }, { reason: 'triagelio_rejected', http_status: 401 }],
     [{ error: { ...leak, statusCode: 404, code: 'not a code; drop it' } }, { reason: 'triagelio_rejected', http_status: 404 }],
     [{ statusCode: 201 }, { reason: 'triagelio_rejected', http_status: 201 }],
   ]) {
     const { items, logs } = record(result);
-    assert.deepEqual(items, []);
+    assert.deepEqual(items, [{ json: { event: expected } }]);
     assert.deepEqual(logs, [{ event: 'triagelio_delivery_failed', ...line, event_id: expected.event_id,
       ...(line.error_code ? { error_code: line.error_code } : {}) }]);
     assert.ok(!JSON.stringify(logs).match(/hooks|sha256|details|body/));
@@ -198,9 +200,13 @@ test('graph: the branch runs after the answer, below Telegram, and never stops t
   const incoming = (target) => Object.entries(workflow.connections).flatMap(([from, { main }]) => main.flatMap((targets, output) =>
     targets.filter((t) => t.node === target).map(() => `${from}#${output}`))).sort();
   assert.deepEqual(incoming('Build Triagelio event'), ['Respond to Vortex#0', 'V2 response?#1']);
-  const chain = ['Build Triagelio event', 'Read Vortex work item', 'Sign Triagelio event', 'Deliver to Triagelio', 'Record Triagelio delivery'];
+  const chain = ['Build Triagelio event', 'Read Vortex work item', 'Sign Triagelio event', 'Deliver to Triagelio', 'Record Triagelio delivery',
+    'Keep trying for a day'];
   chain.slice(1).forEach((name, index) => assert.deepEqual(incoming(name), [`${chain[index]}#0`]));
-  assert.equal(workflow.connections['Record Triagelio delivery'], undefined);
+  assert.equal(workflow.connections['Keep trying for a day'], undefined);
+  const { id } = JSON.parse(readFileSync(new URL('../../../workflows/triagelio-delivery.workflow.json', import.meta.url), 'utf8'));
+  assert.equal(byName('Keep trying for a day').parameters.workflowId.value, id);
+  assert.equal(byName('Keep trying for a day').parameters.options.waitForSubWorkflow, false);
   for (const name of chain) {
     const node = byName(name);
     assert.equal(node.onError, 'continueRegularOutput', name);
@@ -211,6 +217,7 @@ test('graph: the branch runs after the answer, below Telegram, and never stops t
   // Only the two HTTP calls retry. OpenBot deduplicates the delivery ID, so a retry cannot repeat a run.
   assert.deepEqual(chain.map((name) => [byName(name).retryOnFail, byName(name).maxTries, byName(name).waitBetweenTries]), [
     [false, undefined, undefined], [true, 2, 2000], [false, undefined, undefined], [true, 3, 5000], [false, undefined, undefined],
+    [false, undefined, undefined],
   ]);
   for (const name of ['Read Vortex work item', 'Deliver to Triagelio']) {
     const { options } = byName(name).parameters;
